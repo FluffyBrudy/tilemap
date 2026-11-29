@@ -60,6 +60,7 @@ class FramePicker:
         self._btn_unused_rect = Rect(0, 0, 0, 0)
 
         self.on_frame_clicked: Callable[[int], None] | None = None
+        self.on_frame_region_clicked: Callable[[int, int, int], None] | None = None
         self.on_frame_paint: Callable[[int, bool], None] | None = None
         self.is_variant_in_clip: Callable[[int], bool] | None = None
 
@@ -67,6 +68,8 @@ class FramePicker:
         self._painting = False
         self._paint_add = True
         self._last_paint_idx = -1
+        self._marquee_start_idx = -1
+        self._marquee_end_idx = -1
 
         self._font: pygame.font.Font | None = None
         self._font_sm: pygame.font.Font | None = None
@@ -169,6 +172,23 @@ class FramePicker:
         mouse = pygame.mouse.get_pos()
 
         if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            if self._marquee_start_idx >= 0:
+                start, end = self._marquee_start_idx, self._marquee_end_idx
+                self._marquee_start_idx = -1
+                self._marquee_end_idx = -1
+                if end < 0:
+                    end = start
+                left = min(start % self.cols, end % self.cols)
+                top = min(start // self.cols, end // self.cols)
+                right = max(start % self.cols, end % self.cols)
+                bottom = max(start // self.cols, end // self.cols)
+                if self.on_frame_region_clicked:
+                    self.on_frame_region_clicked(
+                        top * self.cols + left,
+                        right - left + 1,
+                        bottom - top + 1,
+                    )
+                return True
             if self._painting:
                 self._painting = False
                 self._last_paint_idx = -1
@@ -218,6 +238,11 @@ class FramePicker:
             idx = self._index_at(mouse)
             if idx >= 0 and self._tile_matches_filter(idx):
                 mods = pygame.key.get_mods()
+                shift_held = bool(mods & (pygame.KMOD_LSHIFT | pygame.KMOD_RSHIFT))
+                if shift_held:
+                    self._marquee_start_idx = idx
+                    self._marquee_end_idx = idx
+                    return True
                 ctrl_held = bool(
                     mods & (pygame.KMOD_LCTRL | pygame.KMOD_RCTRL)
                 )
@@ -318,6 +343,12 @@ class FramePicker:
                 if event.key == pygame.K_DOWN:
                     self.offset_y -= pan_amount
                     return True
+
+        if event.type == pygame.MOUSEMOTION and self._marquee_start_idx >= 0:
+            idx = self._index_at(mouse)
+            if idx >= 0:
+                self._marquee_end_idx = idx
+            return True
 
         if event.type == pygame.MOUSEMOTION and self._painting:
             idx = self._index_at(mouse)
@@ -425,6 +456,20 @@ class FramePicker:
             screen.blit(hl_surf, hr.topleft)
             pygame.draw.rect(screen, COLORS.success, hr, 1)
 
+        if self._marquee_start_idx >= 0:
+            end = self._marquee_end_idx if self._marquee_end_idx >= 0 else self._marquee_start_idx
+            left = min(self._marquee_start_idx % self.cols, end % self.cols)
+            top = min(self._marquee_start_idx // self.cols, end // self.cols)
+            right = max(self._marquee_start_idx % self.cols, end % self.cols)
+            bottom = max(self._marquee_start_idx // self.cols, end // self.cols)
+            marquee = Rect(
+                int(img_x + (self.grid_offset_x + left * tw) * z),
+                int(img_y + (self.grid_offset_y + top * th) * z),
+                max(1, int((right - left + 1) * cell_w)),
+                max(1, int((bottom - top + 1) * cell_h)),
+            )
+            pygame.draw.rect(screen, COLORS.accent, marquee, 2)
+
         for idx in range(self.total_frames):
             if self._tile_matches_filter(idx):
                 continue
@@ -471,7 +516,7 @@ class FramePicker:
         screen.blit(hdr_bg, hdr.topleft)
         title = self._font.render(
             f"Spritesheet  ({self.cols}×{self.rows})  Zoom: {self.zoom:.1f}x"
-            f"  ·  click: add/remove  ·  Ctrl+click: select  ·  +/-: zoom  ·  F: fit",
+            f"  ·  click: add/remove  ·  Shift+drag: span  ·  Ctrl+click: select  ·  +/-: zoom  ·  F: fit",
             True,
             COLORS.text,
         )

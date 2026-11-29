@@ -17,6 +17,7 @@ from plugins.sprite_editor.editor import (
     TOOLBAR_H,
     SpriteEditor,
 )
+from plugins.sprite_editor.tab_strip import TAB_H
 from plugins.sprite_editor.tools import PasteTool, RegionTool, SelectTool
 from plugins.sprite_editor.viewport import HEADER_H
 
@@ -57,7 +58,7 @@ def ev(t, **kw):
 
 def screen_for(cell):
     """Center of a cell on screen at zoom 1, scroll 0, content below header."""
-    top = MENU_H + TOOLBAR_H
+    top = MENU_H + TOOLBAR_H + TAB_H
     return (cell[0] * 32 + 16, top + HEADER_H + cell[1] * 32 + 16)
 
 
@@ -97,7 +98,7 @@ class TestSelectionFlow:
         click(editor, screen_for((0, 0)))
         assert editor.selection.cells == {(0, 0)}
         # click below the canvas
-        click(editor, (16, MENU_H + TOOLBAR_H + 200))
+        click(editor, (16, MENU_H + TOOLBAR_H + TAB_H + 200))
         assert not editor.selection
 
     def test_ctrl_click_toggles(self, editor):
@@ -111,7 +112,7 @@ class TestSelectionFlow:
 
     def test_ctrl_drag_marquee(self, editor):
         pygame.key.set_mods(pygame.KMOD_CTRL)
-        editor.handle_event(ev(pygame.MOUSEBUTTONDOWN, button=1, pos=(4, MENU_H + TOOLBAR_H + 4)))
+        editor.handle_event(ev(pygame.MOUSEBUTTONDOWN, button=1, pos=(4, MENU_H + TOOLBAR_H + TAB_H + 4)))
         editor.handle_event(ev(pygame.MOUSEMOTION, pos=screen_for((2, 2))))
         editor.handle_event(ev(pygame.MOUSEBUTTONUP, button=1, pos=screen_for((2, 2))))
         pygame.key.set_mods(0)
@@ -154,7 +155,7 @@ class TestCopyPaste:
         click(editor, screen_for((0, 0)))
         editor._on_copy()
         editor._on_paste()
-        editor.handle_event(ev(pygame.MOUSEBUTTONDOWN, button=1, pos=(16, MENU_H + TOOLBAR_H + 300)))
+        editor.handle_event(ev(pygame.MOUSEBUTTONDOWN, button=1, pos=(16, MENU_H + TOOLBAR_H + TAB_H + 300)))
         assert isinstance(editor._active_tool, SelectTool)
         assert any("canceled" in n.text.lower() for n in editor._notifications.notifications)
 
@@ -284,18 +285,18 @@ class TestRegionTool:
 
     def test_create_region(self, editor):
         editor._on_mode_changed("grid", "regions")
-        editor.handle_event(ev(pygame.MOUSEBUTTONDOWN, button=1, pos=(16, MENU_H + TOOLBAR_H + HEADER_H + 16)))
-        editor.handle_event(ev(pygame.MOUSEMOTION, pos=(100, MENU_H + TOOLBAR_H + HEADER_H + 100)))
-        editor.handle_event(ev(pygame.MOUSEBUTTONUP, button=1, pos=(100, MENU_H + TOOLBAR_H + HEADER_H + 100)))
+        editor.handle_event(ev(pygame.MOUSEBUTTONDOWN, button=1, pos=(16, MENU_H + TOOLBAR_H + TAB_H + HEADER_H + 16)))
+        editor.handle_event(ev(pygame.MOUSEMOTION, pos=(100, MENU_H + TOOLBAR_H + TAB_H + HEADER_H + 100)))
+        editor.handle_event(ev(pygame.MOUSEBUTTONUP, button=1, pos=(100, MENU_H + TOOLBAR_H + TAB_H + HEADER_H + 100)))
         assert len(editor.doc.regions) == 1
         r = editor.doc.regions[0]
         assert r.x == 16 and r.y == 16 and r.w == 84 and r.h == 84
 
     def test_create_clamps_to_doc(self, editor):
         editor._on_mode_changed("grid", "regions")
-        editor.handle_event(ev(pygame.MOUSEBUTTONDOWN, button=1, pos=(16, MENU_H + TOOLBAR_H + HEADER_H + 16)))
-        editor.handle_event(ev(pygame.MOUSEMOTION, pos=(600, MENU_H + TOOLBAR_H + HEADER_H + 600)))
-        editor.handle_event(ev(pygame.MOUSEBUTTONUP, button=1, pos=(600, MENU_H + TOOLBAR_H + HEADER_H + 600)))
+        editor.handle_event(ev(pygame.MOUSEBUTTONDOWN, button=1, pos=(16, MENU_H + TOOLBAR_H + TAB_H + HEADER_H + 16)))
+        editor.handle_event(ev(pygame.MOUSEMOTION, pos=(600, MENU_H + TOOLBAR_H + TAB_H + HEADER_H + 600)))
+        editor.handle_event(ev(pygame.MOUSEBUTTONUP, button=1, pos=(600, MENU_H + TOOLBAR_H + TAB_H + HEADER_H + 600)))
         r = editor.doc.regions[0]
         assert r.w <= 128 and r.h <= 128
 
@@ -304,9 +305,9 @@ class TestRegionTool:
         for zoom, label in [(0.5, "out"), (4.0, "in")]:
             editor.camera.zoom = zoom
             # 4 screen px drag -> 8/0.5=16 world px at 0.5x; 1 world px at 4x
-            editor.handle_event(ev(pygame.MOUSEBUTTONDOWN, button=1, pos=(100, MENU_H + TOOLBAR_H + HEADER_H + 100)))
-            editor.handle_event(ev(pygame.MOUSEMOTION, pos=(104, MENU_H + TOOLBAR_H + HEADER_H + 104)))
-            editor.handle_event(ev(pygame.MOUSEBUTTONUP, button=1, pos=(104, MENU_H + TOOLBAR_H + HEADER_H + 104)))
+            editor.handle_event(ev(pygame.MOUSEBUTTONDOWN, button=1, pos=(100, MENU_H + TOOLBAR_H + TAB_H + HEADER_H + 100)))
+            editor.handle_event(ev(pygame.MOUSEMOTION, pos=(104, MENU_H + TOOLBAR_H + TAB_H + HEADER_H + 104)))
+            editor.handle_event(ev(pygame.MOUSEBUTTONUP, button=1, pos=(104, MENU_H + TOOLBAR_H + TAB_H + HEADER_H + 104)))
             assert not editor.doc.regions, f"tiny drag at zoom {zoom} must be rejected"
             assert any("small" in n.text.lower() for n in editor._notifications.notifications)
 
@@ -501,7 +502,7 @@ class TestChrome:
 
         screen = pygame.Surface((1000, 700))
         editor.draw(screen)
-        content_y = MENU_H + TOOLBAR_H + HEADER_H
+        content_y = MENU_H + TOOLBAR_H + TAB_H + HEADER_H
         line_color = COLORS.text_muted
         # vertical line at world x=96 (col 3 edge), inside the sheet
         vx = round(editor.camera.world_to_screen(96, 0)[0])

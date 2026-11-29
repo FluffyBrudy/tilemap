@@ -2740,6 +2740,72 @@ class TileGrid:
         except Exception:
             pass
 
+    def _object_frame_source(
+        self,
+        *,
+        obj_w: int,
+        obj_h: int,
+        variant_id: int,
+        tileset_data,
+        base_surf: Surface,
+        anim: dict | None,
+        frame_idx: int,
+        tile_w: int,
+        tile_h: int,
+    ) -> tuple[Rect, int, int]:
+        """Source rect + draw size for an object animation frame.
+
+        Mirrors the runtime: ``frame_regions`` + ``frame_span`` win over the
+        legacy ``frames``/``frame_stride`` slicing when present.
+        """
+        regions = anim.get("frame_regions") if isinstance(anim, dict) else None
+        if isinstance(regions, list) and regions:
+            span = anim.get("frame_span")
+            if isinstance(span, (list, tuple)) and len(span) == 2:
+                try:
+                    span_w, span_h = int(span[0]), int(span[1])
+                except (TypeError, ValueError):
+                    span_w, span_h = 1, 1
+            else:
+                span_w = max(1, (obj_w + tile_w - 1) // tile_w) if tile_w > 0 else 1
+                span_h = max(1, (obj_h + tile_h - 1) // tile_h) if tile_h > 0 else 1
+            span_w = max(1, span_w)
+            span_h = max(1, span_h)
+            region = regions[frame_idx % len(regions)]
+            try:
+                col, row = int(region[0]), int(region[1])
+            except (TypeError, ValueError, IndexError):
+                col, row = 0, 0
+            src_rect = Rect(
+                col * tile_w,
+                row * tile_h,
+                span_w * tile_w,
+                span_h * tile_h,
+            )
+            frame_w = anim.get("frame_w")
+            frame_h = anim.get("frame_h")
+            try:
+                out_w = int(frame_w) if frame_w else span_w * tile_w
+                out_h = int(frame_h) if frame_h else span_h * tile_h
+            except (TypeError, ValueError):
+                out_w, out_h = span_w * tile_w, span_h * tile_h
+            return src_rect, out_w, out_h
+
+        if tileset_data.tileset_type == "object":
+            sheet_w = base_surf.get_width()
+            cols = max(1, sheet_w // obj_w) if obj_w > 0 else 1
+            src_x = (frame_idx % cols) * obj_w
+            src_y = (frame_idx // cols) * obj_h
+            return Rect(src_x, src_y, obj_w, obj_h), obj_w, obj_h
+
+        sheet_w = base_surf.get_width()
+        sheet_cols = max(1, sheet_w // tile_w) if tile_w > 0 else 1
+        stride = anim.get("frame_stride", 1) if anim else 1
+        eff_var = variant_id + (frame_idx * stride)
+        src_x = (eff_var % sheet_cols) * tile_w
+        src_y = (eff_var // sheet_cols) * tile_h
+        return Rect(src_x, src_y, obj_w, obj_h), obj_w, obj_h
+
     def render_map(self, surface: Surface):
         tilemap = self.editor.tilemap
         if not tilemap.initialized:
@@ -2870,6 +2936,8 @@ class TileGrid:
                     obj_w, obj_h = area["w"], area["h"]
 
                     anim = obj.get("animation") or tileset_data.animation
+                    regions = anim.get("frame_regions") if isinstance(anim, dict) else None
+                    has_regions = isinstance(regions, list) and len(regions) > 0
                     frame_idx = 0
                     if anim and anim.get("enabled", True):
                         duration = anim.get("frame_duration_ms", 200)
@@ -2885,28 +2953,29 @@ class TileGrid:
                                 frame_idx = (frame_idx + phase) % frame_count
 
                             custom_frames = anim.get("frames")
-                            if isinstance(custom_frames, list) and len(custom_frames) > 0:
+                            if (
+                                not has_regions
+                                and isinstance(custom_frames, list)
+                                and len(custom_frames) > 0
+                            ):
                                 try:
                                     frame_idx = int(custom_frames[frame_idx % len(custom_frames)])
                                 except (ValueError, TypeError):
                                     pass
 
-                    if tileset_data.tileset_type == "object":
-                        sheet_w = base_surf.get_width()
-                        cols = max(1, sheet_w // obj_w) if obj_w > 0 else 1
-                        src_x = (frame_idx % cols) * obj_w
-                        src_y = (frame_idx // cols) * obj_h
-                        src_rect = Rect(src_x, src_y, obj_w, obj_h)
-                    else:
-                        sheet_w = base_surf.get_width()
-                        sheet_cols = max(1, sheet_w // tile_w) if tile_w > 0 else 1
-                        stride = anim.get("frame_stride", 1) if anim else 1
-                        eff_var = variant_id + (frame_idx * stride)
-                        src_x = (eff_var % sheet_cols) * tile_w
-                        src_y = (eff_var // sheet_cols) * tile_h
-                        src_rect = Rect(src_x, src_y, obj_w, obj_h)
+                    src_rect, out_w, out_h = self._object_frame_source(
+                        obj_w=obj_w,
+                        obj_h=obj_h,
+                        variant_id=variant_id,
+                        tileset_data=tileset_data,
+                        base_surf=base_surf,
+                        anim=anim,
+                        frame_idx=frame_idx,
+                        tile_w=tile_w,
+                        tile_h=tile_h,
+                    )
 
-                    dest_rect = self.world_rect_to_screen(obj_x * rs, obj_y * rs, obj_w * rs, obj_h * rs)
+                    dest_rect = self.world_rect_to_screen(obj_x * rs, obj_y * rs, out_w * rs, out_h * rs)
                     dest_rect.move_ip(draw_offset_x, draw_offset_y)
                     dest_x, dest_y = dest_rect.topleft
 

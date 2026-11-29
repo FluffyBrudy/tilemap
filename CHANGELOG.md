@@ -1,6 +1,14 @@
 # Changelog
 
 <!-- towncrier release notes start -->
+# tilemap_editor 5.4.0 (2026-11-28)
+
+## Features
+
+- Sprite Animation Editor: Shift-drag a spritesheet rectangle to author one multi-cell frame. Span crops persist in `.anim.json`, preview at their native size, and letterbox in the timeline.
+- Map editor: object animation preview honors `frame_regions` and `frame_span`, matching runtime rendering.
+- Sprite Animation Editor: `.tanim` export refuses frames with a span larger than 1×1 instead of silently dropping it; author those as `.anim.json`.
+
 # tilemap_editor 5.3.0 (2026-09-22)
 
 ## Features

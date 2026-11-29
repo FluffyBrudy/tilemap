@@ -77,9 +77,32 @@ def _parse_marker(d: dict[str, Any], ctx: str) -> AnimationMarker:
 
 
 def _parse_frame(d: dict[str, Any], ctx: str) -> AnimationFrame:
+    span_raw = d.get("span")
+    if span_raw is not None:
+        if (
+            not isinstance(span_raw, (list, tuple))
+            or len(span_raw) != 2
+            or any(isinstance(value, bool) or not isinstance(value, int) or value < 1 for value in span_raw)
+        ):
+            raise AnimationParseError(f"{ctx}.span: expected [w, h] with w,h >= 1")
+        span_w, span_h = span_raw
+    else:
+        span_w = d.get("span_w", 1)
+        span_h = d.get("span_h", 1)
+        if (
+            isinstance(span_w, bool)
+            or not isinstance(span_w, int)
+            or span_w < 1
+            or isinstance(span_h, bool)
+            or not isinstance(span_h, int)
+            or span_h < 1
+        ):
+            raise AnimationParseError(f"{ctx}.span: expected [w, h] with w,h >= 1")
     return AnimationFrame(
         variant_id=_coerce_int(d.get("variant_id"), f"{ctx}.variant_id"),
         duration_ms=_coerce_float(d.get("duration_ms", 100.0), f"{ctx}.duration_ms"),
+        span_w=span_w,
+        span_h=span_h,
     )
 
 
@@ -229,7 +252,7 @@ class SpriteAnimRuntime:
 
         return cls(library=library, surface=surface, warnings=warnings, json_path=p)
 
-    def get_image(self, variant: int) -> Surface | None:
+    def get_image(self, variant: int, *, span_w: int = 1, span_h: int = 1) -> Surface | None:
         """Extract cel ``variant`` using tile size and optional grid offset (default 0,0)."""
         tw, th = int(self.library.tile_size[0]), int(self.library.tile_size[1])
         if tw < 1 or th < 1:
@@ -242,7 +265,16 @@ class SpriteAnimRuntime:
         cols = max(1, avail_w // tw)
         col = variant % cols
         row = variant // cols
-        src = Rect(ox + col * tw, oy + row * th, tw, th)
+        if (
+            isinstance(span_w, bool)
+            or not isinstance(span_w, int)
+            or span_w < 1
+            or isinstance(span_h, bool)
+            or not isinstance(span_h, int)
+            or span_h < 1
+        ):
+            return None
+        src = Rect(ox + col * tw, oy + row * th, tw * span_w, th * span_h)
         if not self.surface.get_rect().contains(src):
             return None
         return self.surface.subsurface(src).copy()

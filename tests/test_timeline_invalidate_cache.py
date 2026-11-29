@@ -101,7 +101,7 @@ class TestInvalidateCache:
 
         # Re-generate
         thumb = tl._get_thumb(0)
-        assert 0 in tl._thumb_cache
+        assert (0, 1, 1) in tl._thumb_cache
         assert thumb is not None
 
     def test_set_surface_clears_cache(self):
@@ -141,7 +141,7 @@ class TestInvalidateCache:
         tl = _make_timeline(tile_size=(32, 32), surf_size=(128, 64))
         tl.frames = [AnimationFrame(variant_id=0)]
         tl._get_thumb(0)
-        assert 0 in tl._thumb_cache
+        assert (0, 1, 1) in tl._thumb_cache
 
         # Simulate what the editor does when grid offset changes
         tl.grid_offset_x = 8

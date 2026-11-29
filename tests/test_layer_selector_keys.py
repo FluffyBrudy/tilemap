@@ -121,7 +121,7 @@ class TestFitText:
         from widgets.layer_selector import fit_text
 
         out = fit_text(FakeFont(), "a_very_long_layer_name", 60)
-        assert out.endswith("..")
+        assert out.endswith("…")
         assert len(out) * 6 <= 60
 
     def test_zero_width_empty(self):
@@ -133,7 +133,7 @@ class TestFitText:
     def test_nothing_fits_empty(self):
         from widgets.layer_selector import fit_text
 
-        assert fit_text(FakeFont(), "abc", 6) == ""
+        assert fit_text(FakeFont(), "abc", 5) == ""
 
     def test_name_budget_keeps_clear_of_pct(self):
         item_x, bar_x = 0, 200
