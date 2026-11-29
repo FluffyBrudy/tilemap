@@ -39,15 +39,39 @@ class AnimationFrame:
 
     variant_id: int
     duration_ms: float = 100.0
+    span_w: int = 1
+    span_h: int = 1
 
     def to_dict(self) -> dict:
-        return {"variant_id": self.variant_id, "duration_ms": self.duration_ms}
+        data = {"variant_id": self.variant_id, "duration_ms": self.duration_ms}
+        if (self.span_w, self.span_h) != (1, 1):
+            data["span"] = [self.span_w, self.span_h]
+        return data
 
     @staticmethod
     def from_dict(data: dict) -> AnimationFrame:
+        span = data.get("span")
+        if span is not None:
+            if not isinstance(span, (list, tuple)) or len(span) != 2:
+                raise ValueError("span: expected [w, h] with w,h >= 1")
+            span_w, span_h = span
+        else:
+            span_w = data.get("span_w", 1)
+            span_h = data.get("span_h", 1)
+        if (
+            isinstance(span_w, bool)
+            or not isinstance(span_w, int)
+            or span_w < 1
+            or isinstance(span_h, bool)
+            or not isinstance(span_h, int)
+            or span_h < 1
+        ):
+            raise ValueError("span: expected [w, h] with w,h >= 1")
         return AnimationFrame(
             variant_id=data["variant_id"],
             duration_ms=data.get("duration_ms", 100.0),
+            span_w=span_w,
+            span_h=span_h,
         )
 
 
@@ -70,8 +94,19 @@ class Animation:
     def frame_count(self) -> int:
         return len(self.frames)
 
-    def add_frame(self, variant_id: int, duration_ms: float = 100.0) -> AnimationFrame:
-        frame = AnimationFrame(variant_id=variant_id, duration_ms=duration_ms)
+    def add_frame(
+        self,
+        variant_id: int,
+        duration_ms: float = 100.0,
+        span_w: int = 1,
+        span_h: int = 1,
+    ) -> AnimationFrame:
+        frame = AnimationFrame(
+            variant_id=variant_id,
+            duration_ms=duration_ms,
+            span_w=span_w,
+            span_h=span_h,
+        )
         self.frames.append(frame)
         return frame
 
@@ -92,7 +127,10 @@ class Animation:
         if 0 <= index < len(self.frames):
             orig = self.frames[index]
             copy = AnimationFrame(
-                variant_id=orig.variant_id, duration_ms=orig.duration_ms
+                variant_id=orig.variant_id,
+                duration_ms=orig.duration_ms,
+                span_w=orig.span_w,
+                span_h=orig.span_h,
             )
             self.frames.insert(index + 1, copy)
             return True
@@ -111,7 +149,7 @@ class Animation:
         """Deep copy of this clip under a new name (for duplicate / template)."""
         return Animation(
             name=new_name,
-            frames=[AnimationFrame(f.variant_id, f.duration_ms) for f in self.frames],
+            frames=[AnimationFrame(f.variant_id, f.duration_ms, f.span_w, f.span_h) for f in self.frames],
             loop=self.loop,
             fps=self.fps,
             metadata=dict(self.metadata),

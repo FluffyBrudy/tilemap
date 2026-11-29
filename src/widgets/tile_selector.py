@@ -265,6 +265,11 @@ class TileSelector(WidgetBase):
             "animation_mode",
             "random_phase",
             "frames",
+            "frame_stride",
+            "frame_w",
+            "frame_h",
+            "frame_regions",
+            "frame_span",
         }
         obj_props = {}
         anim_overrides = {}

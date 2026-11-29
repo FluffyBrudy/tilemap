@@ -126,6 +126,7 @@ class TestEditMenu:
         ed = ed or make_editor()
         ed.open_map_setup = lambda: None
         ed.perform_load = lambda: None
+        ed.open_save_template_dialog = lambda: None
         ed.reload_map = lambda: None
         ed.perform_quick_save = lambda: None
         ed.open_save_as_dialog = lambda: None
@@ -145,6 +146,7 @@ class TestEditMenu:
         ed.launch_sprite_editor = lambda: None
         ed.launch_particle_editor = lambda *a: None
         ed.launch_character_collision_editor = lambda: None
+        ed.launch_character_hitbox_editor = lambda: None
         ed.autotile_active = lambda: None
         ed.flood_fill_active = lambda: None
         ed.rect_fill_active = lambda: None

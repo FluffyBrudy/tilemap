@@ -6,13 +6,13 @@ import pygame
 from pygame import Rect, Surface
 
 from utils.font_manager import FontWeight, font_manager
+from utils.icon_manager import icon_manager
 from widgets.ui.theme import COLORS, FONTS
 
 CHECKBOX_SIZE = 16
 CHECKBOX_RADIUS = 3
 CHECKBOX_LABEL_GAP = 8
-CHECKMARK_OFFSET_X = 3
-CHECKMARK_OFFSET_Y = -1
+CHECKMARK_SIZE = 12
 
 
 class Checkbox:
@@ -87,10 +87,8 @@ class Checkbox:
         )
 
         if self._checked:
-            surf = self._font.render("✓", True, check_color)
-            screen.blit(
-                surf, (self.rect.x + CHECKMARK_OFFSET_X, cb_y + CHECKMARK_OFFSET_Y)
-            )
+            icon = icon_manager.get_icon("check", CHECKMARK_SIZE, check_color)
+            screen.blit(icon, icon.get_rect(center=check_rect.center))
 
         label_x = self.rect.x + CHECKBOX_SIZE + CHECKBOX_LABEL_GAP
         label_y = self.rect.y + (self.rect.h - self._font.get_height()) // 2

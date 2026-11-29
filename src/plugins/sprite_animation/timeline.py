@@ -81,7 +81,7 @@ class Timeline:
         self._font: pygame.font.Font | None = None
         self._font_sm: pygame.font.Font | None = None
 
-        self._thumb_cache: dict[int, pygame.Surface] = {}
+        self._thumb_cache: dict[tuple[int, int, int], pygame.Surface] = {}
 
     def has_pending_move(self) -> bool:
         return self._pending_move >= 0
@@ -370,10 +370,10 @@ class Timeline:
                     screen, COLORS.border, cell_rect, 1, border_radius=SHAPE.radius
                 )
 
-            thumb = self._get_thumb(frame.variant_id)
+            thumb = self._get_thumb(frame.variant_id, frame.span_w, frame.span_h)
             if thumb:
-                tx = cx + (CELL_W - THUMB_SIZE) // 2
-                ty = cy + 4
+                tx = cx + (CELL_W - thumb.get_width()) // 2
+                ty = cy + 4 + (THUMB_SIZE - thumb.get_height()) // 2
                 screen.blit(thumb, (tx, ty))
 
             idx_label = self._font_sm.render(
@@ -538,7 +538,10 @@ class Timeline:
         if 0 <= self.selected_index < len(self.frames):
             orig = self.frames[self.selected_index]
             copy = AnimationFrame(
-                variant_id=orig.variant_id, duration_ms=orig.duration_ms
+                variant_id=orig.variant_id,
+                duration_ms=orig.duration_ms,
+                span_w=orig.span_w,
+                span_h=orig.span_h,
             )
             self.frames.insert(self.selected_index + 1, copy)
             self.selected_index += 1
@@ -556,20 +559,32 @@ class Timeline:
         if self.on_frames_changed:
             self.on_frames_changed()
 
-    def _get_thumb(self, variant_id: int) -> pygame.Surface | None:
-        if variant_id in self._thumb_cache:
-            return self._thumb_cache[variant_id]
+    def _get_thumb(
+        self, variant_id: int, span_w: int = 1, span_h: int = 1
+    ) -> pygame.Surface | None:
+        key = (variant_id, span_w, span_h)
+        if key in self._thumb_cache:
+            return self._thumb_cache[key]
         tw, th = self.tile_size
         available_w = self.surface.get_width() - self.grid_offset_x
         cols = max(1, available_w // tw)
         col = variant_id % cols
         row = variant_id // cols
-        src = Rect(self.grid_offset_x + col * tw, self.grid_offset_y + row * th, tw, th)
+        src = Rect(
+            self.grid_offset_x + col * tw,
+            self.grid_offset_y + row * th,
+            tw * span_w,
+            th * span_h,
+        )
         if not self.surface.get_rect().contains(src):
             return None
         tile_surf = self.surface.subsurface(src).copy()
-        thumb = pygame.transform.smoothscale(tile_surf, (THUMB_SIZE, THUMB_SIZE))
-        self._thumb_cache[variant_id] = thumb
+        scale = min(THUMB_SIZE / tile_surf.get_width(), THUMB_SIZE / tile_surf.get_height())
+        thumb = pygame.transform.smoothscale(
+            tile_surf,
+            (max(1, round(tile_surf.get_width() * scale)), max(1, round(tile_surf.get_height() * scale))),
+        )
+        self._thumb_cache[key] = thumb
         return thumb
 
     def _clamp_scroll(self) -> None:

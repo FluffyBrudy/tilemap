@@ -246,13 +246,15 @@ class AnimationPreview:
 
             if self.show_onion and self.current_frame > 0:
                 prev_frame = self.frames[self.current_frame - 1]
-                prev_surf = self._extract_tile(prev_frame.variant_id)
+                prev_surf = self._extract_tile(
+                    prev_frame.variant_id, prev_frame.span_w, prev_frame.span_h
+                )
                 if prev_surf:
                     zoomed = pygame.transform.scale(
                         prev_surf,
                         (
-                            int(self.tile_size[0] * self._zoom),
-                            int(self.tile_size[1] * self._zoom),
+                            max(1, int(prev_surf.get_width() * self._zoom)),
+                            max(1, int(prev_surf.get_height() * self._zoom)),
                         ),
                     )
                     zoomed.set_alpha(60)
@@ -260,10 +262,10 @@ class AnimationPreview:
                     dy = preview_rect.centery - zoomed.get_height() // 2
                     screen.blit(zoomed, (dx, dy))
 
-            tile_surf = self._extract_tile(frame.variant_id)
+            tile_surf = self._extract_tile(frame.variant_id, frame.span_w, frame.span_h)
             if tile_surf:
-                zw = int(self.tile_size[0] * self._zoom)
-                zh = int(self.tile_size[1] * self._zoom)
+                zw = max(1, int(tile_surf.get_width() * self._zoom))
+                zh = max(1, int(tile_surf.get_height() * self._zoom))
                 zoomed = pygame.transform.scale(tile_surf, (zw, zh))
                 dx = preview_rect.centerx - zw // 2
                 dy = preview_rect.centery - zh // 2
@@ -358,7 +360,9 @@ class AnimationPreview:
         lbl = self._font_sm.render(label, True, COLORS.text)
         screen.blit(lbl, lbl.get_rect(center=rect.center))
 
-    def _extract_tile(self, variant_id: int) -> pygame.Surface | None:
+    def _extract_tile(
+        self, variant_id: int, span_w: int = 1, span_h: int = 1
+    ) -> pygame.Surface | None:
         tw, th = self.tile_size
         ox = self.grid_offset_x
         oy = self.grid_offset_y
@@ -366,7 +370,7 @@ class AnimationPreview:
         cols = max(1, available_w // tw)
         col = variant_id % cols
         row = variant_id // cols
-        src = Rect(ox + col * tw, oy + row * th, tw, th)
+        src = Rect(ox + col * tw, oy + row * th, tw * span_w, th * span_h)
         if self.surface.get_rect().contains(src):
             return self.surface.subsurface(src).copy()
         return None

@@ -189,6 +189,10 @@ class TestPickerPaintSweep:
         fp.on_frame_clicked = editor.clicked
         fp.on_frame_paint = editor.paint
         fp.is_variant_in_clip = editor.in_clip
+        fp.regions = []
+        fp.on_frame_region_clicked = lambda variant, width, height: fp.regions.append(
+            (variant, width, height)
+        )
         fp.editor = editor
         return fp
 
@@ -230,6 +234,25 @@ class TestPickerPaintSweep:
         send(picker, pygame.MOUSEMOTION, pos=self.tile(picker, 0))
         send(picker, pygame.MOUSEBUTTONUP, button=1, pos=self.tile(picker, 0))
         assert picker.editor.clip.count(0) == 1
+
+    def test_shift_drag_emits_clamped_span_region(self, picker):
+        pygame.key.set_mods(pygame.KMOD_SHIFT)
+        send(picker, pygame.MOUSEBUTTONDOWN, button=1, pos=self.tile(picker, 1, 0))
+        send(picker, pygame.MOUSEMOTION, pos=self.tile(picker, 3, 1))
+        send(picker, pygame.MOUSEBUTTONUP, button=1, pos=self.tile(picker, 3, 1))
+        pygame.key.set_mods(0)
+        assert picker.regions == [(1, 3, 2)]
+        assert picker.editor.clip == []
+
+    def test_shift_drag_uses_last_valid_cell_outside_sheet(self, picker):
+        pygame.key.set_mods(pygame.KMOD_SHIFT)
+        send(picker, pygame.MOUSEBUTTONDOWN, button=1, pos=self.tile(picker, 0, 0))
+        send(picker, pygame.MOUSEMOTION, pos=self.tile(picker, 9, 1))
+        outside = (picker.rect.right + 20, picker.rect.bottom + 20)
+        send(picker, pygame.MOUSEMOTION, pos=outside)
+        send(picker, pygame.MOUSEBUTTONUP, button=1, pos=outside)
+        pygame.key.set_mods(0)
+        assert picker.regions == [(0, 10, 2)]
 
 
 class TestPanHoverSuppression:

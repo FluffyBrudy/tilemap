@@ -138,6 +138,7 @@ class SpriteAnimationEditor:
         self.timeline = Timeline(tl_rect, dummy_surface, self._tile_size)
 
         self.frame_picker.on_frame_clicked = self._on_tile_clicked
+        self.frame_picker.on_frame_region_clicked = self._on_tile_clicked
         self.frame_picker.on_frame_paint = self._on_tile_paint
         self.frame_picker.is_variant_in_clip = self._variant_in_clip
         self.timeline.on_frame_selected = self._on_timeline_frame_selected
@@ -1015,7 +1016,7 @@ class SpriteAnimationEditor:
             lines.append(f"  Path: {sp}")
         lines.extend(
             [
-                f"  Cell: {frame_w} × {frame_h} px",
+                f"  Grid cell: {frame_w} × {frame_h} px (frame spans are per-frame)",
                 f"  Grid: {cols}×{rows} ({total_frames} tiles)",
                 f"  Origin offset: {offset_x}, {offset_y}",
             ]
@@ -1319,8 +1320,7 @@ class SpriteAnimationEditor:
             self.preview.authoring_fps = float(anim.fps)
             self.preview.sync_playback_fps_field()
 
-            used = {f.variant_id for f in anim.frames}
-            self.frame_picker.set_highlighted(used)
+            self.frame_picker.set_highlighted(self._highlighted_variants(anim))
         else:
             self.timeline.set_frames([])
             self.timeline.set_markers([])
@@ -1357,7 +1357,7 @@ class SpriteAnimationEditor:
             self._clip_warnings = []
             return
         max_v = max(0, self.frame_picker.total_frames - 1)
-        self._clip_warnings = collect_clip_warnings(anim, max_v)
+        self._clip_warnings = collect_clip_warnings(anim, max_v, self.frame_picker.cols)
         try:
             sw, sh = self._surface.get_size() if self._surface else (0, 0)
             tw, th = self._tile_size
@@ -1684,7 +1684,7 @@ class SpriteAnimationEditor:
             return self.library.get_animation(self._active_anim_name)
         return None
 
-    def _on_tile_clicked(self, variant_id: int) -> None:
+    def _on_tile_clicked(self, variant_id: int, span_w: int = 1, span_h: int = 1) -> None:
         """Spritesheet click: toggle cel in clip, or Ctrl+click to select its keyframe on the strip."""
         anim = self._get_active()
         if anim is None:
@@ -1693,19 +1693,27 @@ class SpriteAnimationEditor:
         ctrl = is_cmd_or_ctrl(mods)
         if ctrl and anim.frames:
             for i, fr in enumerate(anim.frames):
-                if fr.variant_id == variant_id:
+                if (fr.variant_id, fr.span_w, fr.span_h) == (variant_id, span_w, span_h):
                     self.timeline.select_frame(i)
                     return
             return
 
-        in_clip = self._variant_in_clip(variant_id)
+        in_clip = self._variant_in_clip(variant_id, span_w, span_h)
         if in_clip:
             si = self.timeline.selected_index
-            if 0 <= si < len(anim.frames) and anim.frames[si].variant_id == variant_id:
+            if 0 <= si < len(anim.frames) and (
+                anim.frames[si].variant_id,
+                anim.frames[si].span_w,
+                anim.frames[si].span_h,
+            ) == (variant_id, span_w, span_h):
                 anim.remove_frame(si)
             else:
                 for ri in range(len(anim.frames) - 1, -1, -1):
-                    if anim.frames[ri].variant_id == variant_id:
+                    if (
+                        anim.frames[ri].variant_id,
+                        anim.frames[ri].span_w,
+                        anim.frames[ri].span_h,
+                    ) == (variant_id, span_w, span_h):
                         anim.remove_frame(ri)
                         break
             anim.clamp_markers()
@@ -1713,16 +1721,36 @@ class SpriteAnimationEditor:
             self._notify_animation_modified()
             return
 
-        anim.add_frame(variant_id)
+        anim.add_frame(variant_id, span_w=span_w, span_h=span_h)
         self._sync_active_animation()
         self._notify_animation_modified()
 
-    def _variant_in_clip(self, variant_id: int) -> bool:
+    def _variant_in_clip(self, variant_id: int, span_w: int = 1, span_h: int = 1) -> bool:
         """True when the active clip already contains this sheet variant."""
         anim = self._get_active()
         if anim is None:
             return False
-        return any(fr.variant_id == variant_id for fr in anim.frames)
+        return any(
+            (fr.variant_id, fr.span_w, fr.span_h) == (variant_id, span_w, span_h)
+            for fr in anim.frames
+        )
+
+    def _highlighted_variants(self, anim: Animation) -> set[int]:
+        """Return every grid cell occupied by the clip's span frames."""
+        highlighted: set[int] = set()
+        cols = self.frame_picker.cols
+        total = self.frame_picker.total_frames
+        if cols < 1:
+            return highlighted
+        for frame in anim.frames:
+            col = frame.variant_id % cols
+            row = frame.variant_id // cols
+            for dy in range(frame.span_h):
+                for dx in range(frame.span_w):
+                    variant = (row + dy) * cols + col + dx
+                    if 0 <= variant < total:
+                        highlighted.add(variant)
+        return highlighted
 
     def _on_tile_paint(self, variant_id: int, add: bool) -> None:
         """Paint-sweep: apply the stroke's locked add/remove intent to a tile."""
@@ -1752,8 +1780,7 @@ class SpriteAnimationEditor:
         anim = self._get_active()
         if anim:
             anim.clamp_markers()
-            used = {f.variant_id for f in anim.frames}
-            self.frame_picker.set_highlighted(used)
+            self.frame_picker.set_highlighted(self._highlighted_variants(anim))
             if self.consumer:
                 self.consumer.on_animation_saved(anim.name, anim.to_dict())
         self._apply_timeline_focus_to_sheet(scroll=False)
@@ -1964,6 +1991,18 @@ class SpriteAnimationEditor:
         sheet_ref = self._sheet_ref_for_export(path)
         if not sheet_ref:
             print("Export skipped: no spritesheet set")
+            return False
+        span_frames = [
+            (name, index + 1)
+            for name, animation in self.library.animations.items()
+            for index, frame in enumerate(animation.frames)
+            if frame.span_w != 1 or frame.span_h != 1
+        ]
+        if span_frames:
+            print(
+                "Export skipped: .tanim tile clips do not support span frames yet "
+                f"({len(span_frames)} frame(s) use span). Export as .anim.json instead."
+            )
             return False
         sources = self._tanim_source or {}
         export_mode = "random_start_times" if self._export_desync else None
@@ -2182,10 +2221,25 @@ class SpriteAnimationEditor:
             self._create_new_animation("idle")
         self._sync_active_animation()
 
-    def get_image(self, variant: int) -> pygame.Surface | None:
+    def get_image(
+        self,
+        variant: int,
+        *,
+        span_w: int = 1,
+        span_h: int = 1,
+    ) -> pygame.Surface | None:
         """Return a **copy** of the spritesheet cel for ``variant`` (frame size + grid offset)."""
         tw, th = self._tile_size
-        if tw < 1 or th < 1:
+        if (
+            tw < 1
+            or th < 1
+            or isinstance(span_w, bool)
+            or not isinstance(span_w, int)
+            or span_w < 1
+            or isinstance(span_h, bool)
+            or not isinstance(span_h, int)
+            or span_h < 1
+        ):
             return None
         ox, oy = self._grid_offset_x, self._grid_offset_y
         surf = self._surface
@@ -2196,7 +2250,7 @@ class SpriteAnimationEditor:
         cols = max(1, avail_w // tw)
         col = variant % cols
         row = variant // cols
-        src = Rect(ox + col * tw, oy + row * th, tw, th)
+        src = Rect(ox + col * tw, oy + row * th, tw * span_w, th * span_h)
         if not surf.get_rect().contains(src):
             return None
         return surf.subsurface(src).copy()
