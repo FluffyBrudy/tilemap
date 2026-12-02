@@ -1,13 +1,17 @@
 # Changelog
 
 <!-- towncrier release notes start -->
-# tilemap_editor 5.4.0 (2026-11-28)
+# tilemap_editor 5.4.0 (2026-12-02)
 
 ## Features
 
 - Sprite Animation Editor: Shift-drag a spritesheet rectangle to author one multi-cell frame. Span crops persist in `.anim.json`, preview at their native size, and letterbox in the timeline.
 - Map editor: object animation preview honors `frame_regions` and `frame_span`, matching runtime rendering.
 - Sprite Animation Editor: `.tanim` export refuses frames with a span larger than 1×1 instead of silently dropping it; author those as `.anim.json`.
+- Level templates: New Level offers Blank, Current setup, and saved setups; Save Current as Template snapshots tilesets, autotile/automap rules, and the full layer stack without placed content. Undo/redo clears when the document changes.
+- Image viewer: optional variant-ID overlay and toggle for tilesets and spritesheets.
+- Sprite editor: per-document tabs with independent state, an inline quick-open file navigator, and UI overflow fixes.
+- Character hitbox: standalone detection hitbox editor over animation clips, with a shape canvas and transactional load/save validation.
 
 # tilemap_editor 5.3.0 (2026-09-22)
 
