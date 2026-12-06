@@ -1100,6 +1100,9 @@ class Tilemap:
                 # Setup sources (templates) must not drag their authoring
                 # map's node layout into the new document.
                 node_manager.clear()
+            sweep = getattr(self.editor, "sweep_particle_exchange", None)
+            if callable(sweep):
+                sweep()
             node_selector = getattr(self.editor, "node_selector", None)
             if node_selector is not None:
                 node_selector._rebuild_filter()

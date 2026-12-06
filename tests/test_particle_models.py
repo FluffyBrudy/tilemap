@@ -2,6 +2,7 @@
 
 import ast
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,28 @@ def test_normalize_legacy_config_gains_defaults():
     assert normalized["fade_peak_alpha"] is None
     assert normalized["particle_shape"] == "circle"
     assert not warnings
+
+
+def test_wrapped_burst_zero_spawn_is_not_repaired():
+    normalized, warnings = normalize_config(
+        {"wrap": True, "spawn_rate": 0, "mode": "burst"}
+    )
+    assert normalized["spawn_rate"] == 0
+    assert not any("field-only" in w for w in warnings)
+
+
+def test_field_auto_set_leak_is_repaired():
+    normalized, warnings = normalize_config(
+        {
+            "wrap": True,
+            "spawn_rate": 0,
+            "mode": "continuous",
+            "emission_shape": "rect",
+            "alpha_fade": "none",
+        }
+    )
+    assert normalized["spawn_rate"] == 20
+    assert any("field-only" in w for w in warnings)
 
 
 def test_normalize_repairs_with_warnings():
@@ -162,6 +185,54 @@ def test_library_round_trip(tmp_path):
     assert any("junk" in w for w in entry_warnings)
 
 
+def test_library_ids_and_sources_disambiguate_names(tmp_path):
+    first = ParticleSystemEntry(name="Spark", config={"spawn_rate": 10})
+    second = ParticleSystemEntry(name="Spark", config={"spawn_rate": 20})
+    folder = tmp_path / "particles"
+    ParticleLibrary(systems=[first]).save(folder / "a.particles.json")
+    ParticleLibrary(systems=[second]).save(folder / "b.particles.json")
+
+    loaded_a, _ = ParticleLibrary.load(folder / "a.particles.json")
+    loaded_b, _ = ParticleLibrary.load(folder / "b.particles.json")
+    assert loaded_a.systems[0].id == first.id
+    assert loaded_a.systems[0].source == "a"
+    assert loaded_b.systems[0].id == second.id
+    assert loaded_b.systems[0].source == "b"
+    assert loaded_a.systems[0].display_name == "Spark - a.particles.json"
+    assert identify(
+        {**loaded_a.systems[0].config, "_source": {"id": first.id}},
+        loaded_a,
+    ) == loaded_a.systems[0].display_name
+
+
+def test_legacy_library_ids_are_stable_across_loads(tmp_path):
+    folder = tmp_path / "particles"
+    folder.mkdir()
+    path = folder / "legacy.particles.json"
+    path.write_text(
+        json.dumps(
+            {
+                "particle_systems": [
+                    {"name": "Spark", "config": {"spawn_rate": 10}},
+                    {"name": "Spark", "config": {"spawn_rate": 20}},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    first, _ = ParticleLibrary.load(path)
+    second, _ = ParticleLibrary.load(path)
+
+    assert [e.id for e in first.systems] == [e.id for e in second.systems]
+    assert len({e.id for e in first.systems}) == 2
+    source = {"library": "legacy", "id": first.systems[1].id, "name": "Spark"}
+    assert (
+        identify({**first.systems[1].config, "_source": source}, second)
+        == second.systems[1].display_name
+    )
+
+
 def test_library_load_errors_are_warnings(tmp_path):
     missing, warnings = ParticleLibrary.load(tmp_path / "nope.particles.json")
     assert missing.systems == [] and warnings
@@ -207,3 +278,10 @@ def test_identify_exact_modified_custom():
     }
     assert identify(other, library) == "Custom"
     assert modified_from(other, library) is None
+
+
+def test_ring_fill_area_is_annulus():
+    radius = 10.0
+    inner = radius * models.RING_INNER_RATIO
+    expected = math.pi * (radius * radius - inner * inner)
+    assert models.fill_area("ring", 20, 20) == pytest.approx(expected)

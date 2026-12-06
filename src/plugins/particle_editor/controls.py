@@ -116,6 +116,24 @@ class NumberControl:
     def is_typing(self) -> bool:
         return self._typing is not None
 
+    def owns_point(self, pos: tuple[int, int]) -> bool:
+        return self._readout_rect.collidepoint(pos)
+
+    def commit_typing(self) -> bool:
+        """Apply a typed value. Returns True when it changed."""
+        if self._typing is None:
+            return False
+        text = self._typing
+        self._typing = None
+        try:
+            value = self._clamp(float(text))
+        except (TypeError, ValueError):
+            return False
+        if value == self._value:
+            return False
+        self._value = value
+        return True
+
     def cancel_typing(self) -> None:
         self._typing = None
 
@@ -243,6 +261,20 @@ class TextField:
 
     def is_typing(self) -> bool:
         return self._editing is not None
+
+    def owns_point(self, pos: tuple[int, int]) -> bool:
+        return self.rect.collidepoint(pos)
+
+    def commit_typing(self) -> bool:
+        """Apply the typed text. Returns True when it changed."""
+        if self._editing is None:
+            return False
+        text = self._editing.strip()
+        self._editing = None
+        if text == self.text:
+            return False
+        self.text = text
+        return True
 
     def handle_event(self, event: pygame.event.Event) -> str | None:
         mouse = pygame.mouse.get_pos()

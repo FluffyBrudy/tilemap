@@ -11,6 +11,9 @@ PARTICLE_TEXTURE_SIZE = 24
 MAX_PREVIEW_PARTICLES = 200
 
 PARTICLE_TEXTURE_SCALE_FACTOR = 6
+# Note: Editor 100%: one size unit draws this many pixels.
+PARTICLE_VISUAL_SCALE = PARTICLE_TEXTURE_SIZE / PARTICLE_TEXTURE_SCALE_FACTOR
+RING_INNER_RATIO = 0.78  # keep in sync with plugins.particle_editor.models
 MAX_DT = 0.05
 
 
@@ -19,6 +22,7 @@ DEFAULT_PARTICLE_CONFIG: dict[str, object] = {
     "particle_shape": "circle",
     "particle_size_min": 2,
     "particle_size_max": 6,
+    "visual_scale": 4.0,
     "spawn_rate": 20,
     "max_particles": 100,
     "lifetime_min": 0.5,
@@ -56,7 +60,7 @@ DEFAULT_PARTICLE_CONFIG: dict[str, object] = {
     },
 }
 
-EMISSION_SHAPES = ["point", "rect", "circle", "line"]
+EMISSION_SHAPES = ["point", "rect", "circle", "ring", "line"]
 PARTICLE_SHAPES = ["circle", "square", "diamond", "star", "sparkle", "smoke", "fog", "heart", "line"]
 ALPHA_FADE_MODES = ["none", "fade_out", "fade_in", "fade_both"]
 
@@ -158,33 +162,38 @@ def _make_sparkle_texture() -> Surface:
 
 def _make_smoke_texture() -> Surface:
     s = Surface((PARTICLE_TEXTURE_SIZE, PARTICLE_TEXTURE_SIZE), pygame.SRCALPHA)
-    cx = cy = PARTICLE_TEXTURE_SIZE // 2
-    r_max = PARTICLE_TEXTURE_SIZE // 2 - 1
-    for r in range(r_max, 0, -1):
-        t = r / r_max
-        alpha = int(100 * (1 - t**1.5))
-        if alpha > 0:
-            pygame.draw.circle(s, (255, 255, 255, alpha), (cx, cy), r)
+    half = PARTICLE_TEXTURE_SIZE / 2
+    r_max = PARTICLE_TEXTURE_SIZE / 2 - 1
+    for y in range(PARTICLE_TEXTURE_SIZE):
+        dy = (y + 0.5 - half) / r_max
+        for x in range(PARTICLE_TEXTURE_SIZE):
+            dx = (x + 0.5 - half) / r_max
+            d = math.hypot(dx, dy)
+            if d >= 1.0:
+                continue
+            alpha = int(110 * (1.0 - d) ** 1.9)
+            if alpha > 0:
+                s.set_at((x, y), (255, 255, 255, alpha))
     return s
 
 
 def _make_fog_texture() -> Surface:
     s = Surface((PARTICLE_TEXTURE_SIZE, PARTICLE_TEXTURE_SIZE), pygame.SRCALPHA)
     half = PARTICLE_TEXTURE_SIZE / 2
-    core = 0.55
-    rim = 0.45
     for y in range(PARTICLE_TEXTURE_SIZE):
-        dy = abs(y + 0.5 - half) / half
+        dy = (y + 0.5 - half) / half
         for x in range(PARTICLE_TEXTURE_SIZE):
-            dx = abs(x + 0.5 - half) / half
-            d = max(dx, dy)
-            if d <= core:
-                a = 110
-            else:
-                t = min(1.0, (d - core) / rim)
-                a = int(110 * (1.0 - t * t * (3.0 - 2.0 * t)))
-            if a > 0:
-                s.set_at((x, y), (255, 255, 255, a))
+            dx = (x + 0.5 - half) / half
+            d = math.hypot(dx, dy)
+            # Radial falloff plus a gentle wobble, so the silhouette reads as a
+            # cloud instead of a box (the old Chebyshev distance made a square).
+            wobble = (math.sin(dx * 3.7 + dy * 1.9) + math.sin(dx * 1.3 - dy * 4.1) * 0.6) / 1.6
+            d = max(0.0, d * (1.0 + 0.18 * wobble))
+            if d >= 1.0:
+                continue
+            alpha = int(120 * (1.0 - d) ** 1.6 * (1.0 + 0.15 * wobble))
+            if alpha > 0:
+                s.set_at((x, y), (255, 255, 255, min(255, alpha)))
     return s
 
 
@@ -316,6 +325,13 @@ class Particle:
         a_end = self.end_color[3]
         if self.alpha_fade == "none":
             a = a_start
+            fade = min(0.3, self.max_life * 0.25)
+            if fade > 0:
+                elapsed = self.max_life - self.life
+                if elapsed < fade:
+                    a = int(a_start * max(0.0, elapsed) / fade)
+                elif self.life < fade:
+                    a = int(a_start * max(0.0, self.life) / fade)
         elif self.alpha_fade == "fade_out":
             a = int(a_start + (a_end - a_start) * t)
         elif self.alpha_fade == "fade_in":
@@ -377,19 +393,20 @@ class ParticlePreview:
         grav_y = self._get("gravity_y", 30)
 
         if cfg.get("wrap"):
-            for p in self.particles:
-                p.update(dt, grav_x, grav_y)
-                self._wrap_particle(p, area_x, area_y, area_w, area_h)
+            for p in self.particles[:]:
+                if not p.update(dt, grav_x, grav_y):
+                    self.particles.remove(p)
+                else:
+                    self._wrap_particle(p, area_x, area_y, area_w, area_h)
             return
 
         for p in self.particles[:]:
             if not p.update(dt, grav_x, grav_y):
                 self.particles.remove(p)
 
-    @staticmethod
-    def _wrap_particle(p: Particle, area_x: float, area_y: float, area_w: float, area_h: float) -> None:
-        """Wrap point into area."""
-        half = p.current_size / 2
+    def _wrap_particle(self, p: Particle, area_x: float, area_y: float, area_w: float, area_h: float) -> None:
+        """Wrap using the displayed sprite extent (visual_scale included)."""
+        half = p.current_size * self._get("visual_scale", PARTICLE_VISUAL_SCALE) / 2
         min_x = area_x - half
         max_x = area_x + area_w + half
         min_y = area_y - half
@@ -420,6 +437,13 @@ class ParticlePreview:
             radius = min(area_w, area_h) / 2
             angle = random.uniform(0, math.pi * 2)
             dist = random.uniform(0, radius)
+            x = cx + math.cos(angle) * dist
+            y = cy + math.sin(angle) * dist
+        elif emission == "ring":
+            cx, cy = area_x + area_w / 2, area_y + area_h / 2
+            radius = min(area_w, area_h) / 2
+            angle = random.uniform(0, math.pi * 2)
+            dist = radius * random.uniform(RING_INNER_RATIO, 1.0)
             x = cx + math.cos(angle) * dist
             y = cy + math.sin(angle) * dist
         else:
@@ -497,6 +521,7 @@ class ParticlePreview:
     ):
         tex = self.texture
         tex_w, tex_h = tex.get_size()
+        visual_scale = self._get("visual_scale", PARTICLE_VISUAL_SCALE)
         for p in self.particles:
             sx = int((p.x - scroll_x) * zoom + grid_rect.x)
             sy = int((p.y - scroll_y) * zoom + grid_rect.y)
@@ -506,14 +531,13 @@ class ParticlePreview:
             if color[3] <= 0:
                 continue
 
-            scaled_w = max(1, int(tex_w * p.current_size * zoom / PARTICLE_TEXTURE_SCALE_FACTOR))
-            scaled_h = max(1, int(tex_h * p.current_size * zoom / PARTICLE_TEXTURE_SCALE_FACTOR))
-            draw_surf = pygame.transform.scale(tex, (scaled_w, scaled_h))
-            _cw, _ch = draw_surf.get_width(), draw_surf.get_height()
-
-            tint = pygame.Surface(draw_surf.get_size(), pygame.SRCALPHA)
-            tint.fill((color[0], color[1], color[2], color[3]))
-            draw_surf.blit(tint, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            scaled_w = max(1, int(p.current_size * visual_scale * zoom * tex_w / PARTICLE_TEXTURE_SIZE))
+            scaled_h = max(1, int(p.current_size * visual_scale * zoom * tex_h / PARTICLE_TEXTURE_SIZE))
+            draw_surf = pygame.transform.smoothscale(tex, (scaled_w, scaled_h))
+            draw_surf.fill(
+                (color[0], color[1], color[2], color[3]),
+                special_flags=pygame.BLEND_RGBA_MULT,
+            )
 
             if p.rotation_speed != 0:
                 draw_surf = pygame.transform.rotate(draw_surf, p.rotation)
@@ -533,6 +557,34 @@ class ParticlePreview:
         for _ in range(n):
             self._spawn_particle(area_x, area_y, area_w, area_h)
         return n
+
+    def refill_field(
+        self, area_x: float, area_y: float, area_w: float, area_h: float
+    ) -> int:
+        """Top a field-mode preview up to its coverage target.
+
+        Map-node previews call ``update`` directly, and field configs spawn at
+        ``spawn_rate=0``, so without this they would stay empty forever.
+        """
+        if str(self.config.get("mode", "continuous")) != "field":
+            return 0
+        from plugins.particle_editor.models import QUALITY_DENSITY, count_for_coverage
+
+        cfg = self.config
+        if cfg.get("ground_bias"):
+            top = area_y + area_h * 0.35
+            area_y, area_h = top, area_h * 0.65
+        density = QUALITY_DENSITY.get(str(cfg.get("field_quality", "medium")), 1.0)
+        try:
+            target = count_for_coverage(
+                cfg, float(cfg.get("coverage", 1.0)) * density, area_w, area_h
+            )
+        except (ValueError, TypeError):
+            return 0
+        missing = target - len(self.particles)
+        if missing <= 0:
+            return 0
+        return self.burst(missing, area_x, area_y, area_w, area_h)
 
     def reset(self, config: dict[str, object]):
         self.config = dict(config)

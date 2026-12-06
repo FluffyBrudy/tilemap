@@ -5,6 +5,8 @@ from pygame import Rect
 
 from widgets.ui.theme import COLORS, FONTS
 
+from .models import RING_INNER_RATIO
+
 BACKGROUNDS = ("checker", "dark", "light")
 MIN_ZOOM = 0.25
 MAX_ZOOM = 4.0
@@ -147,6 +149,14 @@ class PreviewCanvas:
             r = int(min(aw, ah) / 2 * self.zoom)
             if r > 1:
                 pygame.draw.circle(screen, color, (cx, cy), r, 1)
+        elif shape == "ring":
+            cx, cy = self.world_to_screen(ax + aw / 2, ay + ah / 2)
+            outer = int(min(aw, ah) / 2 * self.zoom)
+            inner = int(outer * RING_INNER_RATIO)
+            if outer > 1:
+                pygame.draw.circle(screen, color, (cx, cy), outer, 1)
+            if inner > 1:
+                pygame.draw.circle(screen, color, (cx, cy), inner, 1)
         else:
             x1, y1 = self.world_to_screen(ax, ay)
             x2, _ = self.world_to_screen(ax + aw, ay)

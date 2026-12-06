@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -175,6 +176,13 @@ def _display_load_path(path: Path) -> Path:
 def build_particle_editor_args(node, data_root, export=None) -> list[str]:
     """Build argv for standalone particle editor."""
     args = ["--data-root", str(data_root)]
+    if node is not None:
+        source = node.properties.get("_source")
+        library = source.get("library") if isinstance(source, dict) else None
+        if isinstance(library, str) and library:
+            path = Path(data_root) / "particles" / f"{library}.particles.json"
+            if path.is_file():
+                args += ["--load", str(path)]
     if node is not None and export is not None:
         args += ["--import-node", str(export), "--export-node", str(export)]
     return args
@@ -314,10 +322,14 @@ class Editor:
         self.brush_mode = "tileset"
         self.active_alias = None
         self.alias_palette = AliasPalette(self, 0, 0, self.selector_w, 100)
-        self.sidebar.add_tab("Aliases", self.alias_palette, [
-            ToolbarAction("C", self.launch_alias_composer, "Open Alias Composer"),
-            ToolbarAction("R", self.alias_palette.refresh_items, "Reload alias files"),
-        ])
+        self.sidebar.add_tab(
+            "Aliases",
+            self.alias_palette,
+            [
+                ToolbarAction("C", self.launch_alias_composer, "Open Alias Composer"),
+                ToolbarAction("R", self.alias_palette.refresh_items, "Reload alias files"),
+            ],
+        )
         self.tile_grid_widget = TileGrid(
             self,
             Rect(0, menu_h, self.width - self.selector_w, self.height - menu_h - 25),
@@ -332,6 +344,7 @@ class Editor:
         self.map_setup_widget.visible = True
         self.map_properties_dialog = MapPropertiesDialog(self, Rect(center_x, center_y, 400, 260))
         self.node_manager = NodeManager(self)
+        self.sweep_particle_exchange()
         self.node_selector = NodeSelector(self, 0, 65, 260, 240)
         self.node_editor = NodeEditor(self, 0, 310, 260, 230)
         self.maybe_load_recent()
@@ -771,11 +784,7 @@ class Editor:
         templates_dir = self.templates_dir
         if not templates_dir.is_dir():
             return []
-        paths = [
-            p
-            for p in templates_dir.glob("*.json")
-            if not p.name.startswith(".")
-        ]
+        paths = [p for p in templates_dir.glob("*.json") if not p.name.startswith(".")]
         try:
             paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         except OSError:
@@ -788,9 +797,7 @@ class Editor:
             templates_dir.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             error_handler.capture(e, context="ensure_templates_dir")
-            self.notifications.error(
-                "Template save failed", f"Cannot create {templates_dir.name}/: {e}"
-            )
+            self.notifications.error("Template save failed", f"Cannot create {templates_dir.name}/: {e}")
             return
         default_name = "new_level.json"
         if self.tilemap.active_project_path:
@@ -1015,10 +1022,53 @@ class Editor:
         status = "Shown" if self.show_particles else "Hidden"
         self.notifications.notify(f"Particle Previews {status}")
 
+    _PARTICLE_EXCHANGE_MAX_AGE = 24 * 60 * 60
+
+    def particle_exchange_dir(self) -> Path:
+        return self.data_root / "particles" / ".exchange"
+
     def _particle_export_path(self, node) -> Path:
-        directory = self.data_root / "particles" / ".exchange"
+        directory = self.particle_exchange_dir()
         directory.mkdir(parents=True, exist_ok=True)
         return directory / f"{node.node_id}.node.json"
+
+    def cleanup_particle_export(self, node_id: str) -> None:
+        """Drop the scratch export for a node that no longer exists."""
+        self._particle_exports.pop(node_id, None)
+        try:
+            directory = self.particle_exchange_dir().resolve()
+            export = (directory / f"{node_id}.node.json").resolve()
+            if export.parent != directory:
+                return
+            export.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def sweep_particle_exchange(self, max_age: float | None = None) -> None:
+        """Delete orphaned scratch exports older than the grace period.
+
+        Only ``*.node.json`` files inside ``particles/.exchange`` are
+        considered. Nodes belonging to the loaded map are always skipped, and
+        any filesystem error is ignored so startup can never fail on cleanup.
+        The directory itself is never removed.
+        """
+        directory = self.particle_exchange_dir()
+        if not directory.is_dir():
+            return
+        ttl = self._PARTICLE_EXCHANGE_MAX_AGE if max_age is None else max_age
+        cutoff = time.time() - ttl
+        node_manager = getattr(self, "node_manager", None)
+        active = set(getattr(node_manager, "nodes", {}) or {})
+        for path in directory.glob("*.node.json"):
+            node_id = path.name[: -len(".node.json")]
+            if node_id in active:
+                continue
+            try:
+                if path.stat().st_mtime >= cutoff:
+                    continue
+                path.unlink()
+            except OSError:
+                continue
 
     def launch_particle_editor(self, node=None):
         """Open standalone particle editor."""
@@ -1027,18 +1077,19 @@ class Editor:
             if node is not None:
                 export = self._particle_export_path(node)
                 try:
+                    payload = {
+                        "name": node.name,
+                        "config": {
+                            k: v
+                            for k, v in dict(node.properties).items()
+                            if k not in TRANSIENT_PROPERTY_KEYS and not str(k).startswith("_")
+                        },
+                    }
+                    source = node.properties.get("_source")
+                    if isinstance(source, dict):
+                        payload["source"] = dict(source)
                     export.write_text(
-                        json.dumps(
-                            {
-                                "name": node.name,
-                                "config": {
-                                    k: v
-                                    for k, v in dict(node.properties).items()
-                                    if k not in TRANSIENT_PROPERTY_KEYS
-                                },
-                            },
-                            indent=2,
-                        ),
+                        json.dumps(payload, indent=2),
                         encoding="utf-8",
                     )
                 except OSError as e:
@@ -1061,17 +1112,19 @@ class Editor:
         """Apply saved export to node. Returns True if applied."""
         export = self._particle_exports.get(node.node_id)
         if export is None or not export.is_file():
-            self.notifications.notify(
-                "No particle export yet - open in Particle Editor and Save first"
-            )
+            self.notifications.notify("No particle export yet - open in Particle Editor and Save first")
             return False
         try:
             from plugins.particle_editor.models import normalize_config
 
-            payload = json.loads(export.read_text(encoding="utf-8"))
+            applied_text = export.read_text(encoding="utf-8")
+            payload = json.loads(applied_text)
             config, warnings = normalize_config(payload.get("config"))
             node.properties.clear()
             node.properties.update(config)
+            source = payload.get("source")
+            if isinstance(source, dict):
+                node.properties["_source"] = dict(source)
             for warning in warnings:
                 print(f"particle reload warning: {warning}")
             if self.tile_grid_widget:
@@ -1079,6 +1132,14 @@ class Editor:
             self.suggestion_registry.refresh(self)
             if hasattr(self.tilemap, "capture_history"):
                 self.tilemap.capture_history("Reload Particle Export")
+
+            # Only remove the exact file that was applied. A Save that landed
+            # between our read and this point must survive for the next Reload.
+            try:
+                if export.read_text(encoding="utf-8") == applied_text:
+                    export.unlink(missing_ok=True)
+            except OSError:
+                pass
             self.notifications.notify(f"Reloaded particles for {node.name}")
             return True
         except (OSError, ValueError) as e:
@@ -1435,10 +1496,10 @@ class Editor:
             if hasattr(self.tilemap, "tile_size") and self.tilemap.tile_size:
                 tw, th = self.tilemap.tile_size
                 tile_size = f"{tw}x{th}"
-            args = [str(sheet), "--tile-size", tile_size,
-                    "--data-root", str(self.data_root)]
+            args = [str(sheet), "--tile-size", tile_size, "--data-root", str(self.data_root)]
             try:
                 from utils.project_paths import to_project_path
+
                 base = getattr(self, "base_path", None)
                 tileset_ref = to_project_path(sheet, Path(base)) if base else sheet.name
             except Exception:
@@ -1451,8 +1512,7 @@ class Editor:
             existing = load_alias_path(aliases_dir, str(tileset_ref))
             if existing is not None:
                 args.extend(["--load", str(existing)])
-            process = launch_standalone(
-                "plugins.tile_alias.standalone", args, cwd=self.base_path, text=True)
+            process = launch_standalone("plugins.tile_alias.standalone", args, cwd=self.base_path, text=True)
             self.child_processes.append(process)
             print(f"[ALIAS] Launched alias composer for: {sheet.name} | Save path: {alias_path}")
         except Exception as e:

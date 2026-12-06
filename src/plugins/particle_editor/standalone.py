@@ -22,6 +22,7 @@ try:
         builtin_library,
         builtin_library_path,
         normalize_config,
+        strip_metadata,
     )
 except ImportError:  # direct script execution
     from plugins.particle_editor.editor import ParticleEditor
@@ -30,6 +31,7 @@ except ImportError:  # direct script execution
         builtin_library,
         builtin_library_path,
         normalize_config,
+        strip_metadata,
     )
 from utils import error_context, error_handler
 from utils.standalone import load_standalone_theme
@@ -127,7 +129,22 @@ def main(argv: list[str] | None = None) -> None:
                     payload = json.loads(args.import_node.read_text(encoding="utf-8"))
                     name = str(payload.get("name", "Imported"))
                     config, _ = normalize_config(payload.get("config"))
-                    editor.load_entry(name, config)
+                    source = payload.get("source")
+                    entry_id = None
+                    if isinstance(source, dict):
+                        editor.node_source = dict(source)
+                        source_id = source.get("id")
+                        entry = (
+                            editor.library.find_id(source_id)
+                            if isinstance(source_id, str) and source_id
+                            else None
+                        )
+                        if entry is None:
+                            entry = editor.library.find(name)
+                        entry_id = entry.id if entry is not None else None
+                    editor.load_entry(
+                        name, strip_metadata(config), entry_id=entry_id
+                    )
                     print(f"Imported node: {name}")
                 except (OSError, ValueError) as e:
                     print(f"Import failed: {e}", file=sys.stderr)

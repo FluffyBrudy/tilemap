@@ -1,6 +1,21 @@
 # Changelog
 
 <!-- towncrier release notes start -->
+# tilemap_editor 5.4.1 (2026-12-06)
+
+## Features
+
+- Particle emitter nodes: the Preset picker reads only `data/particles/*.particles.json`, displays the source library, and stores a stable short id plus `_source` metadata on the node. Same-named systems in different libraries no longer collide, and legacy libraries without ids get deterministic ids so node references stay valid across picker and standalone loads.
+- Standalone particle editor: opening from a node loads its source library, Save updates the selected entry by id (not just the imported one), and export/reload preserves `_source`.
+- Node property editor: internal `_`-prefixed metadata (`_source`, `_hidden`) is preserved but no longer shown as editable properties.
+- Particle exchange scratch files (`data/particles/.exchange/*.node.json`) are deleted after a successful Reload, when their node is deleted, and pruned on startup or map load once older than 24 hours. The directory itself is kept, and the node-to-export mapping survives so a still-open standalone editor can save back.
+
+## Changed
+
+- Node sidecars: the legacy `version: 1` load path is gone. Every sidecar is read with v2 semantics (x/y and w/h are map units) and an older or missing `version` logs a warning instead of silently mixing coordinate units.
+- Particle preview wrap bounds include `visual_scale`, matching the runtime's displayed edge behavior.
+- The legacy field auto-set repair is narrowed to the exact `rect` + `alpha_fade="none"` signature, so a wrapped burst config with `spawn_rate=0` stays silent until explicitly triggered.
+
 # tilemap_editor 5.4.0 (2026-12-02)
 
 ## Features

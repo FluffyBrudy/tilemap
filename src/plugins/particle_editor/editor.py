@@ -32,6 +32,7 @@ from .models import (
     builtin_library,
     builtin_library_path,
     identify,
+    library_stem,
     list_libraries,
     normalize_config,
 )
@@ -52,6 +53,7 @@ THUMB_BUDGET = 8
 SIM_AREA = (0.0, 0.0, 240.0, 240.0)
 THUMB_AREA = (0.0, 0.0, 120.0, 90.0)
 FIELDBOX_H = 64
+NAME_LABEL_GUTTER = 26
 
 _LIVE_KEYS = {
     "spawn_rate",
@@ -94,6 +96,13 @@ FIELD_AUTO_SETS: dict[str, object] = {
     "alpha_fade": "none",
 }
 
+FIELD_EXIT_DEFAULTS: dict[str, object] = {
+    "wrap": False,
+    "spawn_rate": 20,
+    "emission_shape": "point",
+    "alpha_fade": "fade_out",
+}
+
 _COLOR_KEYS = (
     "start_color_r",
     "start_color_g",
@@ -124,6 +133,7 @@ class ParticleEditor:
         self.library_path = library_path
         self.data_root = Path(data_root)
         self.export_node = export_node
+        self.node_source: dict | None = None
 
         self.canvas = PreviewCanvas()
         start = library.find(BLANK_NAME)
@@ -131,6 +141,7 @@ class ParticleEditor:
         start_config = dict(start.config) if start else {}
         if start is None:
             start_config, _ = normalize_config(None)
+        self.selected_entry_id: str | None = start.id if start else None
         self.sim = PreviewSim(start_config, SIM_AREA)
         self.working: dict = dict(start_config)
         self.loaded_name = start_name
@@ -170,6 +181,7 @@ class ParticleEditor:
         self._gesture_base_name: str | None = None
         self._rename_base: str | None = None
         self._picker_base: dict | None = None
+        self._field_restore: dict | None = None
 
         self.sidebar_scroll = 0
         self.strip_scroll = 0
@@ -200,7 +212,6 @@ class ParticleEditor:
         self._rebuild_thumbs()
         self.layout()
         self.canvas.frame_view(SIM_AREA)
-
 
     def _refresh_libraries(self) -> None:
         paths = [builtin_library_path()] + [p for p in list_libraries(self.data_root) if p != builtin_library_path()]
@@ -243,10 +254,9 @@ class ParticleEditor:
             self.toasts.warning(w)
         first = library.systems[0] if library.systems else None
         if first is not None:
-            self.load_entry(first.name, copy.deepcopy(first.config))
+            self.load_entry(first.name, copy.deepcopy(first.config), entry_id=first.id)
         self._rebuild_thumbs()
         self.say(f"Library: {label} ({len(library.systems)} systems)")
-
 
     def is_dirty(self) -> bool:
         return self.working != self.loaded_config or self.name_field.value != self.loaded_name
@@ -255,10 +265,11 @@ class ParticleEditor:
         self.message = message
         self.message_until = _now_ms() + duration_ms
 
-    def load_entry(self, name: str, config: dict) -> None:
+    def load_entry(self, name: str, config: dict, entry_id: str | None = None) -> None:
         normalized, warnings = normalize_config(config)
         self.working = normalized
         self.loaded_name = name
+        self.selected_entry_id = entry_id
         self.loaded_config = copy.deepcopy(normalized)
         self.name_field.set_value(name)
         self.undo_stack.clear()
@@ -266,6 +277,7 @@ class ParticleEditor:
         self._gesture_base = None
         self._gesture_base_name = None
         self._picker_base = None
+        self._field_restore = None
         self._build_controls()
         self.color_picker.sync_from_config(self.working)
         self.sim.reset(copy.deepcopy(normalized))
@@ -281,6 +293,7 @@ class ParticleEditor:
         self._gesture_base = None
         self._gesture_base_name = None
         self._picker_base = None
+        self._field_restore = None
         self._build_controls()
         self.color_picker.sync_from_config(self.working)
         self.sim.reset(copy.deepcopy(self.working))
@@ -294,33 +307,65 @@ class ParticleEditor:
     def save(self) -> None:
         name = self.name_field.value.strip() or "Untitled"
         target = self._save_target()
+        switched = target != self.library_path
         library = self.library
-        if target != self.library_path:
+        if switched:
             library, _ = ParticleLibrary.load(target)
-        existing = library.find(name)
+        config = copy.deepcopy(self.working)
+        existing = library.find_id(self.selected_entry_id) if self.selected_entry_id else None
+        if existing is None:
+            existing = library.find(name)
         if existing is not None:
-            existing.config = copy.deepcopy(self.working)
+            existing.name = name
+            existing.config = config
+            entry = existing
         else:
-            library.systems.append(ParticleSystemEntry(name=name, config=copy.deepcopy(self.working)))
+            renamed = library.find(self.loaded_name) if self.loaded_name != name else None
+            if renamed is not None:
+                renamed.name = name
+                renamed.config = config
+                entry = renamed
+            else:
+                entry = ParticleSystemEntry(name=name, config=config)
+                library.systems.append(entry)
         try:
-            library.save(target)
+            save_warnings = library.save(target)
         except OSError as e:
             self.toasts.error(f"Save failed: {e}")
             return
-        if target != self.library_path:
-            self._refresh_libraries()
+        for warning in save_warnings:
+            self.toasts.warning(warning)
+        if switched:
+            self.library = library
+            self.library_path = target
+        self._refresh_libraries()
+        self._rebuild_thumbs()
         self.loaded_name = name
-        self.loaded_config = copy.deepcopy(self.working)
+        self.selected_entry_id = entry.id
+        self.loaded_config = copy.deepcopy(config)
         self.name_field.set_value(name)
         if self.export_node is not None:
             try:
                 import json
 
+                source = dict(self.node_source or {})
+                source.update(
+                    {
+                        "library": library_stem(target),
+                        "id": entry.id,
+                        "name": name,
+                    }
+                )
                 self.export_node.write_text(
                     json.dumps(
                         {
                             "name": name,
-                            "config": {k: v for k, v in dict(self.working).items() if k not in TRANSIENT_PROPERTY_KEYS},
+                            "source": source,
+                            "config": {
+                                k: v
+                                for k, v in dict(self.working).items()
+                                if k not in TRANSIENT_PROPERTY_KEYS and not str(k).startswith("_")
+                            },
                         },
                         indent=2,
                     ),
@@ -330,7 +375,6 @@ class ParticleEditor:
                 self.toasts.error(f"Saved {name}; node export failed: {e}")
                 return
         self.say(f"Saved {name} -> {target.name}")
-
 
     def _push_undo(self, key: str, before: dict, before_name: str) -> None:
         after = copy.deepcopy(self.working)
@@ -386,10 +430,10 @@ class ParticleEditor:
         self.name_field.set_value(name)
         self._gesture_base = None
         self._gesture_base_name: str | None = None
-        self._sync_controls_from_working()
+        self._field_restore = None
+        self._build_controls()
         self.color_picker.sync_from_config(self.working)
         self.sim.reset(dict(self.working))
-
 
     def _build_controls(self) -> None:
         c = self.working
@@ -414,11 +458,11 @@ class ParticleEditor:
             "emission_shape": ChoiceControl(
                 "emission_shape",
                 "Shape",
-                ["point", "rect", "circle", "line"],
+                ["point", "rect", "circle", "ring", "line"],
                 str(c.get("emission_shape", "point")),
             ),
             "direction": DirectionDial(c.get("direction", -1)),
-            "spawn_rate": num("spawn_rate", "Spawn rate", 1, 300, integer=True),
+            "spawn_rate": num("spawn_rate", "Spawn rate", 0, 300, integer=True),
             "max_particles": num("max_particles", "Max count", 1, 500, integer=True),
             "burst_count": num("burst_count", "Burst count", 0, 500, integer=True),
             "coverage": num("coverage", "Coverage", 0.05, 3.0),
@@ -564,22 +608,54 @@ class ParticleEditor:
             return float(value)
         return value
 
+    def _current_mode(self) -> str:
+        return str(self.working.get("mode", "continuous"))
+
     def _apply_change(self, key: str) -> None:
         if self._gesture_base is None:
             self._gesture_base = copy.deepcopy(self.working)
+        previous_mode = self._current_mode()
         self._write_key(key, self._control_value(key))
-        if key == "mode" and self.working[key] == "field":
-            self._apply_field_auto_sets()
+        if key == "mode":
+            self._on_mode_changed(previous_mode)
         if key in _RESET_KEYS:
             self.sim.reset(dict(self.working))
         elif key in _RESPAWN_KEYS:
-            self.sim.clear_particles()
+            # Burst mode has no auto re-emit: clearing would wipe the burst.
+            if self._current_mode() != "burst":
+                self.sim.clear_particles()
             self.sim.live_set(dict(self.working))
         else:
             self.sim.live_set(dict(self.working))
         if key == "mode":
             self._build_controls()
             self.color_picker.sync_from_config(self.working)
+
+    def _on_mode_changed(self, previous_mode: str) -> None:
+        mode = self._current_mode()
+        if mode == previous_mode:
+            return
+        if mode == "field":
+            self._field_restore = {
+                k: copy.deepcopy(self.working.get(k, FIELD_EXIT_DEFAULTS[k])) for k in FIELD_AUTO_SETS
+            }
+            self._apply_field_auto_sets()
+        elif previous_mode == "field":
+            self._restore_after_field()
+
+    def _restore_after_field(self) -> None:
+        """Undo the field auto-sets when leaving field mode."""
+        snapshot = self._field_restore or {}
+        for key in FIELD_AUTO_SETS:
+            self.working[key] = copy.deepcopy(snapshot.get(key, FIELD_EXIT_DEFAULTS[key]))
+        try:
+            spawn = int(self.working.get("spawn_rate", 0))
+        except (TypeError, ValueError):
+            spawn = 0
+        if self._current_mode() != "field" and spawn <= 0:
+            self.working["spawn_rate"] = FIELD_EXIT_DEFAULTS["spawn_rate"]
+        self._field_restore = None
+        self.say("Field mode off - emission settings restored")
 
     def _apply_field_auto_sets(self) -> None:
         self.working.update(copy.deepcopy(FIELD_AUTO_SETS))
@@ -615,7 +691,6 @@ class ParticleEditor:
             self._push_undo("colors", self._picker_base, self.name_field.value)
             self._picker_base = None
 
-
     def _rebuild_thumbs(self) -> None:
         self._thumb_sims = []
         for i, system in enumerate(self.library.systems):
@@ -634,7 +709,6 @@ class ParticleEditor:
         first = max(0, int(self.strip_scroll // slot) - 1)
         count = int(self.r_strip.width // slot) + 3
         return (first, min(len(self._thumb_sims), first + max(1, count)))
-
 
     def set_rect(self, rect: Rect) -> None:
         self.rect = Rect(rect)
@@ -762,7 +836,7 @@ class ParticleEditor:
         overflow_rect = self._toolbar.reflow(row, r.y + 7, 24)
         self._toolbar_separators = list(self._toolbar.separators)
         lc = self.lib_choice.rect
-        self.lib_choice.set_rect(lc.x, lc.y, lc.w)
+        self.lib_choice.set_rect(lc.x, lc.y, max(0, lc.w - NAME_LABEL_GUTTER))
         if overflow_rect is not None:
             if self._overflow_btn is None or self._overflow_btn.rect != overflow_rect:
                 self._overflow_btn = Button(
@@ -775,11 +849,32 @@ class ParticleEditor:
         else:
             self._overflow_btn = None
 
-
     def _typing_somewhere(self) -> bool:
         if self.name_field.is_typing():
             return True
         return any(isinstance(c, NumberControl) and c.is_typing() for c in self.controls.values())
+
+    def _commit_active_typing(self, mouse: tuple[int, int]) -> None:
+        """Commit edits whose widget the click is leaving, so clicks are not lost."""
+        if self.name_field.is_typing() and not self.name_field.owns_point(mouse):
+            before_name = self._rename_base if self._rename_base is not None else self.name_field.value
+            if self.name_field.commit_typing():
+                self._push_undo("rename", copy.deepcopy(self.working), before_name)
+            self._rename_base = None
+        for key, ctrl in self.controls.items():
+            if not isinstance(ctrl, NumberControl) or not ctrl.is_typing():
+                continue
+            if ctrl.owns_point(mouse):
+                continue
+            if self._gesture_base is None:
+                self._gesture_base = copy.deepcopy(self.working)
+                self._gesture_base_name = self.name_field.value
+            if ctrl.commit_typing():
+                self._apply_change(key)
+                self._commit(key)
+            else:
+                self._gesture_base = None
+                self._gesture_base_name = None
 
     def handle_event(self, event: pygame.event.Event) -> bool:
         mouse = pygame.mouse.get_pos()
@@ -797,6 +892,27 @@ class ParticleEditor:
 
         if self._context_menu.is_open:
             return self._context_menu.handle_event(event)
+
+        # An open dropdown owns the next click, wherever it lands. Without this
+        # the options drawn outside the sidebar can be clicked through.
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.lib_choice.is_open:
+                if self.lib_choice.handle_event(event):
+                    self._switch_library(self.lib_choice.value)
+                return True
+            open_key = next(
+                (key for key, ctrl in self.controls.items() if isinstance(ctrl, ChoiceControl) and ctrl.is_open),
+                None,
+            )
+            if open_key is not None:
+                if open_key in self._flat_visible_keys():
+                    result = self.controls[open_key].handle_event(event)  # type: ignore[union-attr]
+                    if result == "change-commit":
+                        self._apply_change(open_key)
+                        self._commit(open_key)
+                else:
+                    self.controls[open_key].handle_event(event)  # type: ignore[union-attr]
+                return True
 
         if self._typing_somewhere():
             if event.type == pygame.KEYDOWN:
@@ -824,12 +940,10 @@ class ParticleEditor:
                             self._commit(key)
                         return True
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                self.name_field.handle_event(event)
-                for ctrl in self.controls.values():
-                    if isinstance(ctrl, NumberControl):
-                        ctrl.handle_event(event)
-                return True
-            return False
+                self._commit_active_typing(mouse)
+                # Fall through: the same click may be aimed at a toolbar button.
+            else:
+                return False
 
         if self.r_toolbar.collidepoint(mouse) or event.type == pygame.KEYDOWN:
             if self.lib_choice.handle_event(event):
@@ -998,10 +1112,10 @@ class ParticleEditor:
             return
         entry = self.library.find(name)
         if entry is not None:
-            self.load_entry(entry.name, dict(entry.config))
+            self.load_entry(entry.name, dict(entry.config), entry_id=entry.id)
 
     def _is_field_mode(self) -> bool:
-        return str(self.working.get("mode", "continuous")) == "field"
+        return self._current_mode() == "field"
 
     def _do_fill(self) -> None:
         from .models import QUALITY_DENSITY, count_for_coverage
@@ -1068,7 +1182,6 @@ class ParticleEditor:
             return True
         return False
 
-
     def update(self, real_dt: float) -> None:
         self._poll_color_picker()
         self.sim.update(real_dt)
@@ -1081,7 +1194,6 @@ class ParticleEditor:
             budget -= 1
         if _now_ms() > self.message_until:
             self.message = ""
-
 
     def _draw_fieldbox(self, screen: pygame.Surface, x: int, y: int) -> int:
         small = FONTS.get_small_font()
@@ -1178,9 +1290,6 @@ class ParticleEditor:
             y += 6
         screen.set_clip(clip)
         self._side_bar.draw(screen)
-        for _key, ctrl in self.controls.items():
-            if isinstance(ctrl, ChoiceControl) and ctrl.is_open:
-                ctrl.draw_options(screen)
 
         pygame.draw.rect(screen, COLORS.header, self.r_header)
         identity = identify(self.working, self.library)
@@ -1271,6 +1380,14 @@ class ParticleEditor:
             lib_txt,
             (self.r_status.right - lib_txt.get_width() - 8, self.r_status.y + 5),
         )
+
+        # Dropdown options paint last so they sit above the toolbar, sidebar,
+        # transport and strip (and the library dropdown is not in self.controls).
+        if self.lib_choice.is_open:
+            self.lib_choice.draw_options(screen)
+        for ctrl in self.controls.values():
+            if isinstance(ctrl, ChoiceControl) and ctrl.is_open:
+                ctrl.draw_options(screen)
 
         if self._context_menu.is_open:
             self._context_menu.draw(screen)

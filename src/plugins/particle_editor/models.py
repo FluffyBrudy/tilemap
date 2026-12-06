@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
 LIBRARY_SUFFIX = ".particles.json"
 LIBRARY_DIRNAME = "particles"
 
-EMISSION_SHAPES = ("point", "rect", "circle", "line")
+EMISSION_SHAPES = ("point", "rect", "circle", "ring", "line")
+RING_INNER_RATIO = 0.78  # keep in sync with widgets.particle_system
 EMISSION_MODES = ("continuous", "burst", "field")
 FIELD_QUALITIES = ("low", "medium", "high")
 # Density scale per quality.
@@ -35,6 +38,7 @@ SCHEMA_KEYS: tuple[str, ...] = (
     "particle_shape",
     "particle_size_min",
     "particle_size_max",
+    "visual_scale",
     "spawn_rate",
     "max_particles",
     "lifetime_min",
@@ -79,6 +83,7 @@ SCHEMA_DEFAULTS: dict[str, object] = {
     "particle_shape": "circle",
     "particle_size_min": 2,
     "particle_size_max": 6,
+    "visual_scale": 4.0,
     "spawn_rate": 20,
     "max_particles": 100,
     "lifetime_min": 0.5,
@@ -213,6 +218,11 @@ def normalize_config(raw: dict | None) -> tuple[dict, list[str]]:
         size_max = size_min
     out["particle_size_min"] = size_min
     out["particle_size_max"] = size_max
+    # Editor JSON uses the editor's 100% unit (4x); the runtime reads the same
+    # value so a preview and the game agree without apply_render_scale.
+    out["visual_scale"] = max(
+        0.01, _to_float(g("visual_scale"), 4.0, "visual_scale", warnings)
+    )
 
     out["spawn_rate"] = max(0, _to_int(g("spawn_rate"), 20, "spawn_rate", warnings))
     out["max_particles"] = max(
@@ -260,6 +270,23 @@ def normalize_config(raw: dict | None) -> tuple[dict, list[str]]:
         mode = "continuous"
     out["mode"] = mode
     out["burst_count"] = max(0, _to_int(g("burst_count"), 30, "burst_count", warnings))
+
+    # The old field auto-set (rect + no fade + wrap + zero spawn) could leak
+    # into continuous or burst configs when leaving field mode. Repair only
+    # that exact signature; a legitimate burst-only config stays at 0.
+    if (
+        out["mode"] != "field"
+        and out["wrap"]
+        and int(out["spawn_rate"]) == 0
+        and out["emission_shape"] == "rect"
+        and out["alpha_fade"] == "none"
+    ):
+        _warn(
+            warnings,
+            "spawn_rate: 0 with wrap is field-only, restored to "
+            f"{SCHEMA_DEFAULTS['spawn_rate']}",
+        )
+        out["spawn_rate"] = int(SCHEMA_DEFAULTS["spawn_rate"])  # type: ignore[arg-type]
 
     cov = _to_float(g("coverage"), 1.0, "coverage", warnings)
     if cov < 0.05:
@@ -328,9 +355,13 @@ def fill_area(emission_shape: str, w: float, h: float) -> float:
     if emission_shape == "circle":
         radius = min(w, h) / 2
         return math.pi * radius * radius
+    if emission_shape == "ring":
+        radius = min(w, h) / 2
+        inner = radius * RING_INNER_RATIO
+        return math.pi * (radius * radius - inner * inner)
     if emission_shape == "point":
         raise ValueError(
-            "emission_shape 'point' has no fill area; use rect/circle/line"
+            "emission_shape 'point' has no fill area; use rect/circle/ring/line"
         )
     return w * h
 
@@ -350,21 +381,62 @@ def count_for_coverage(config: dict | None, coverage: float, w: float, h: float)
     return max(0, round(coverage * area / (mean_size * mean_size * fill)))
 
 
+def new_system_id() -> str:
+    """Short stable id; rename/move-safe and compact enough for labels."""
+    return uuid.uuid4().hex[:8]
+
+
+def legacy_system_id(source: str, name: str, ctx: str) -> str:
+    """Stable id for entries written before ids existed.
+
+    The node picker and the standalone editor load the same file with the same
+    entry index, so they derive the same id. That keeps ``_source.id`` valid
+    until the library is next saved (which persists the id for real).
+    """
+    digest = hashlib.sha1(f"{source}\0{name}\0{ctx}".encode("utf-8")).hexdigest()
+    return digest[:8]
+
+
+def library_stem(path: str | Path) -> str:
+    name = Path(path).name
+    return name[: -len(LIBRARY_SUFFIX)] if name.endswith(LIBRARY_SUFFIX) else Path(path).stem
+
+
+def strip_metadata(config: object) -> dict:
+    """Drop view/source metadata (``_hidden``, ``_source``) before comparing."""
+    if not isinstance(config, dict):
+        return {}
+    return {k: v for k, v in config.items() if not str(k).startswith("_")}
+
+
 @dataclass
 class ParticleSystemEntry:
     name: str
     config: dict = field(default_factory=dict)
+    id: str = field(default_factory=new_system_id)
+    source: str = ""
 
     def normalized(self) -> tuple[dict, list[str]]:
         return normalize_config(self.config)
 
+    @property
+    def display_name(self) -> str:
+        if not self.source:
+            return self.name
+        return f"{self.name} - {self.source}{LIBRARY_SUFFIX}"
+
     def to_dict(self) -> dict:
         config, _ = normalize_config(self.config)
-        return {"name": self.name, "config": config}
+        config = strip_metadata(config)
+        return {
+            "id": self.id or new_system_id(),
+            "name": self.name,
+            "config": config,
+        }
 
     @classmethod
     def from_dict(
-        cls, raw: object, ctx: str = "entry"
+        cls, raw: object, ctx: str = "entry", source: str = ""
     ) -> tuple[ParticleSystemEntry | None, list[str]]:
         warnings: list[str] = []
         if not isinstance(raw, dict):
@@ -372,23 +444,39 @@ class ParticleSystemEntry:
         name = raw.get("name", "")
         if not isinstance(name, str) or not name:
             return None, [f"{ctx}: missing/empty name, skipped"]
+        raw_id = raw.get("id")
+        if isinstance(raw_id, str) and raw_id:
+            system_id = raw_id
+        else:
+            system_id = legacy_system_id(source, name, ctx)
         config, norm_warnings = normalize_config(raw.get("config"))
         warnings.extend(f"{ctx} '{name}': {w}" for w in norm_warnings)
-        return cls(name=name, config=config), warnings
+        return cls(name=name, config=config, id=system_id, source=source), warnings
 
 
 @dataclass
 class ParticleLibrary:
     systems: list[ParticleSystemEntry] = field(default_factory=list)
+    source: str = ""
 
     def names(self) -> list[str]:
         return [s.name for s in self.systems]
 
     def find(self, name: str) -> ParticleSystemEntry | None:
+        """First name match (kept for compatibility)."""
         for system in self.systems:
             if system.name == name:
                 return system
         return None
+
+    def find_id(self, system_id: str) -> ParticleSystemEntry | None:
+        for system in self.systems:
+            if system.id == system_id:
+                return system
+        return None
+
+    def find_all(self, name: str) -> list[ParticleSystemEntry]:
+        return [system for system in self.systems if system.name == name]
 
     def to_dict(self) -> dict:
         return {"particle_systems": [s.to_dict() for s in self.systems]}
@@ -403,15 +491,16 @@ class ParticleLibrary:
         items = raw.get("particle_systems", [])
         if not isinstance(items, list):
             return cls(), [f"{source}: 'particle_systems' is not a list"]
+        stem = "" if source.startswith("<") else library_stem(source)
         systems: list[ParticleSystemEntry] = []
         for i, item in enumerate(items):
             entry, entry_warnings = ParticleSystemEntry.from_dict(
-                item, ctx=f"particle_systems[{i}]"
+                item, ctx=f"particle_systems[{i}]", source=stem
             )
             warnings.extend(entry_warnings)
             if entry is not None:
                 systems.append(entry)
-        return cls(systems=systems), warnings
+        return cls(systems=systems, source=stem), warnings
 
     @classmethod
     def load(cls, path: str | Path) -> tuple[ParticleLibrary, list[str]]:
@@ -425,10 +514,23 @@ class ParticleLibrary:
         library, warnings = cls.from_dict(raw, source=str(p))
         return library, warnings
 
-    def save(self, path: str | Path) -> None:
+    def save(self, path: str | Path) -> list[str]:
+        """Persist; returns warnings (e.g. duplicate names in this file)."""
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
+        stem = library_stem(p)
+        warnings: list[str] = []
+        seen: set[str] = set()
+        for system in self.systems:
+            system.source = stem
+            system.id = system.id or new_system_id()
+            if system.name in seen:
+                warnings.append(
+                    f"{stem}: duplicate name '{system.name}' (ids disambiguate)"
+                )
+            seen.add(system.name)
         p.write_text(json.dumps(self.to_dict(), indent=2) + "\n", encoding="utf-8")
+        return warnings
 
 
 def list_libraries(data_root: str | Path) -> list[Path]:
@@ -446,9 +548,20 @@ def builtin_library() -> tuple[ParticleLibrary, list[str]]:
     return ParticleLibrary.load(builtin_library_path())
 
 
+def _comparable(config: dict | object | None) -> dict:
+    normalized, _ = normalize_config(config if isinstance(config, dict) else {})
+    return strip_metadata(normalized)
+
+
+def _node_source(config: dict | None) -> dict | None:
+    if not isinstance(config, dict):
+        return None
+    source = config.get("_source")
+    return source if isinstance(source, dict) else None
+
+
 def diff_keys(a: dict, b: dict) -> list[str]:
-    na, _ = normalize_config(a)
-    nb, _ = normalize_config(b)
+    na, nb = _comparable(a), _comparable(b)
     keys: set[str] = set(na) | set(nb)
     return sorted(k for k in keys if na.get(k) != nb.get(k))
 
@@ -456,24 +569,34 @@ def diff_keys(a: dict, b: dict) -> list[str]:
 def modified_from(
     config: dict | None, library: ParticleLibrary, max_changed: int = 3
 ) -> str | None:
-    normalized, _ = normalize_config(config)
+    normalized = _comparable(config)
     for system in library.systems:
-        entry_config, _ = normalize_config(system.config)
-        if normalized == entry_config:
+        if normalized == _comparable(system.config):
             return None
     for system in library.systems:
         if len(diff_keys(normalized, system.config)) <= max_changed:
-            return system.name
+            return system.display_name
     return None
 
 
 def identify(config: dict | None, library: ParticleLibrary) -> str:
-    normalized, _ = normalize_config(config)
+    source = _node_source(config)
+    if source is not None:
+        system_id = source.get("id")
+        if isinstance(system_id, str) and system_id:
+            entry = library.find_id(system_id)
+            if entry is not None:
+                if _comparable(config) == _comparable(entry.config):
+                    return entry.display_name
+                return f"{entry.display_name} (modified)"
+            name = source.get("name")
+            if isinstance(name, str) and name:
+                return name
+    normalized = _comparable(config)
     for system in library.systems:
-        entry_config, _ = normalize_config(system.config)
-        if normalized == entry_config:
-            return system.name
-    base = modified_from(normalized, library)
+        if normalized == _comparable(system.config):
+            return system.display_name
+    base = modified_from(config, library)
     if base is not None:
         return f"{base} (modified)"
     return "Custom"

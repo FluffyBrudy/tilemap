@@ -8,7 +8,7 @@ through the e2e journeys.
 import pygame
 import pytest
 
-from plugins.particle_editor.controls import DirectionDial, NumberControl
+from plugins.particle_editor.controls import DirectionDial, NumberControl, TextField
 
 
 def test_log_mapping_roundtrip():
@@ -37,3 +37,19 @@ def test_dial_random_and_degrees(monkeypatch):
     assert dial.value == pytest.approx(270.0)
     dial.set_value(45)
     assert dial.value == pytest.approx(45.0)
+
+
+def test_number_commit_typing_applies_value():
+    ctrl = NumberControl("spawn_rate", "Rate", 0, 300, 10, integer=True)
+    ctrl._typing = "42"
+    assert ctrl.commit_typing() is True
+    assert ctrl.value == 42
+    assert not ctrl.is_typing()
+
+
+def test_text_field_commit_typing_strips_and_applies():
+    field = TextField("Old")
+    field._editing = "  New  "
+    assert field.commit_typing() is True
+    assert field.value == "New"
+    assert not field.is_typing()

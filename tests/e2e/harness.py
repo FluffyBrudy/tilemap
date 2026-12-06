@@ -60,6 +60,18 @@ class ParticleEditorDriver:
         self.editor._commit(key)
         return self
 
+    def rename(self, name):
+        self._click_at(self.editor.name_field.rect)
+        for _ in range(40):
+            self.editor.handle_event(
+                pygame.event.Event(pygame.KEYDOWN, key=pygame.K_BACKSPACE, unicode="")
+            )
+        for ch in name:
+            self.editor.handle_event(
+                pygame.event.Event(pygame.KEYDOWN, key=ord(ch), unicode=ch)
+            )
+        return self
+
     def save(self):
         self.editor.save()
         return self
@@ -140,6 +152,19 @@ class ParticleEditorDriver:
     def open_library(self, label):
         self.editor._switch_library(label)
         return self
+
+    def open_library_dropdown(self):
+        return self._click_at(self.editor.lib_choice._dd.rect)
+
+    def library_option_rect(self, label):
+        dd = self.editor.lib_choice._dd
+        return dd._get_option_rect(dd.options.index(label))
+
+    def click_library_option(self, label):
+        return self._click_at(self.library_option_rect(label))
+
+    def pixel_at(self, pos):
+        return self.screen.get_at(pos)
 
     def fill(self):
         self.editor._do_fill()

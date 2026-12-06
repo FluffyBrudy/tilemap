@@ -10,8 +10,7 @@ if TYPE_CHECKING:
     from editor import Editor
 from plugins.particle_editor.models import (
     ParticleLibrary,
-    builtin_library,
-    builtin_library_path,
+    ParticleSystemEntry,
     identify,
     list_libraries,
 )
@@ -60,6 +59,7 @@ class NodeEditor:
         self._preset_owner: str | None = None
         self._particle_lib: ParticleLibrary | None = None
         self._particle_lib_key: tuple | None = None
+        self._preset_choices_cache: list[tuple[str, ParticleSystemEntry]] | None = None
         self._is_particle = False
 
         d = self.editor.context_dispatch
@@ -235,34 +235,81 @@ class NodeEditor:
         )
 
     def _particle_library(self) -> ParticleLibrary:
+        """Merge every ``data/particles/*.particles.json``.
 
+        Built-in presets are intentionally excluded: the node dropdown shows
+        only systems the project actually ships/loads. Duplicate names across
+        files are kept; the id (and file label) disambiguates them.
+        """
         data_root = Path(getattr(self.editor, "data_root", Path.cwd()))
-        paths = [builtin_library_path()] + [p for p in list_libraries(data_root) if p != builtin_library_path()]
+        paths = list_libraries(data_root)
         key = tuple((str(p), p.stat().st_mtime if p.is_file() else -1.0) for p in paths)
         if self._particle_lib is None or self._particle_lib_key != key:
             combined = ParticleLibrary()
             for path in paths:
-                if path == builtin_library_path():
-                    lib, _warnings = builtin_library()
-                else:
-                    lib, _warnings = ParticleLibrary.load(path)
-                seen = {s.name for s in combined.systems}
-                for system in lib.systems:
-                    if system.name not in seen:
-                        combined.systems.append(system)
-                        seen.add(system.name)
+                lib, _warnings = ParticleLibrary.load(path)
+                combined.systems.extend(lib.systems)
             self._particle_lib = combined
             self._particle_lib_key = key
+            self._preset_choices_cache = None
+            self._preset_dd = None
         return self._particle_lib
+
+    def _preset_choices(self) -> list[tuple[str, ParticleSystemEntry]]:
+        library = self._particle_library()
+        if getattr(self, "_preset_choices_cache", None) is None:
+            choices: list[tuple[str, ParticleSystemEntry]] = []
+            seen: dict[str, int] = {}
+            for entry in library.systems:
+                label = entry.display_name
+                count = seen.get(label, 0)
+                seen[label] = count + 1
+                if count:
+                    label = f"{label} [{entry.id}]"
+                choices.append((label, entry))
+            self._preset_choices_cache = choices
+        return self._preset_choices_cache
+
+    def _resolve_preset(self, target) -> ParticleSystemEntry | None:
+        if isinstance(target, ParticleSystemEntry):
+            return target
+        if not isinstance(target, str):
+            return None
+        library = self._particle_library()
+        for entry in library.systems:
+            if entry.id == target:
+                return entry
+        for entry in library.systems:
+            if entry.name == target:
+                return entry
+        for label, entry in self._preset_choices():
+            if label == target:
+                return entry
+        return None
 
     def _invalidate_particle_library(self) -> None:
         self._particle_lib = None
         self._particle_lib_key = None
+        self._preset_choices_cache = None
+        self._preset_dd = None
         self._preset_owner = None
 
     def _particle_identity(self, node) -> str:
-
         return identify(dict(node.properties), self._particle_library())
+
+    def _current_preset_label(self, node) -> str:
+        source = node.properties.get("_source")
+        if isinstance(source, dict):
+            system_id = source.get("id")
+            if isinstance(system_id, str) and system_id:
+                for label, entry in self._preset_choices():
+                    if entry.id == system_id:
+                        return label
+        identity = self._particle_identity(node)
+        for label, _entry in self._preset_choices():
+            if label == identity:
+                return label
+        return "Custom"
 
     def _particle_summary(self, node) -> str:
         props = node.properties
@@ -272,9 +319,29 @@ class NodeEditor:
         hidden = " (hidden)" if props.get("_hidden") else ""
         return f"{mode} | {shape} | max {maxp}{hidden}"
 
-    def _apply_library_preset(self, node, name: str) -> bool:
+    def _ensure_preset_dropdown(self, node) -> Dropdown | None:
+        rect = self._preset_rect()
+        if rect is None:
+            return None
+        options = ["Custom"] + [label for label, _entry in self._preset_choices()]
+        owner = node.node_id
+        if (
+            self._preset_dd is None
+            or self._preset_dd.rect != rect
+            or self._preset_owner != owner
+            or self._preset_dd.options != options
+        ):
+            self._preset_dd = Dropdown(
+                rect,
+                options,
+                self._current_preset_label(node),
+                max_visible=12,
+            )
+            self._preset_owner = owner
+        return self._preset_dd
 
-        entry = self._particle_library().find(name)
+    def _apply_library_preset(self, node, target) -> bool:
+        entry = self._resolve_preset(target)
         if entry is None:
             return False
         hidden = node.properties.get("_hidden")
@@ -283,6 +350,11 @@ class NodeEditor:
         node.properties.update(config)
         if hidden:
             node.properties["_hidden"] = True
+        node.properties["_source"] = {
+            "library": entry.source,
+            "id": entry.id,
+            "name": entry.name,
+        }
         self.editor.suggestion_registry.refresh(self.editor)
         self.editor.tile_grid_widget.reset_particle_preview(node.node_id, copy.deepcopy(config))
         if hasattr(self.editor.tilemap, "capture_history"):
@@ -290,7 +362,10 @@ class NodeEditor:
         return True
 
     def _buttons_top(self) -> int:
-        return self._fields_end_y() + self.SECTION_GAP
+        y = self._fields_end_y() + self.SECTION_GAP
+        if self._active_node_is_particle():
+            y += self.PRESET_H + 4 + self.SUMMARY_H + self.SECTION_GAP
+        return y
 
     def _buttons(self):
         if not self.visible or self.editor.node_manager.active_group_name is not None:
@@ -342,6 +417,21 @@ class NodeEditor:
             return False
 
         mouse_pos = pygame.mouse.get_pos()
+
+        if self._active_node_is_particle():
+            dropdown = self._ensure_preset_dropdown(node)
+            if dropdown is not None:
+                result = dropdown.handle_event(event)
+                if result is not None:
+                    if result != "Custom":
+                        entry = next(
+                            (e for label, e in self._preset_choices() if label == result),
+                            None,
+                        )
+                        if entry is not None:
+                            self._apply_library_preset(node, entry)
+                    dropdown.selected = result
+                    return True
 
         if event.type == pygame.MOUSEBUTTONDOWN:
             if not self.rect.collidepoint(mouse_pos):
@@ -519,14 +609,17 @@ class NodeEditor:
         self.editor.property_editor = PropertyEditor(
             self.editor,
             f"Node Properties: {node.name}",
-            dict(node.properties),
+            {k: v for k, v in node.properties.items() if not str(k).startswith("_")},
             context=ctx,
         )
 
     def _save_props(self, ctx: PropertyContext, props: dict):
         node = ctx.target
         if node:
-            node.properties = props
+            metadata = {
+                k: v for k, v in node.properties.items() if str(k).startswith("_")
+            }
+            node.properties = {**props, **metadata}
             self.editor.suggestion_registry.refresh(self.editor)
 
     def draw(self, screen: pygame.Surface):
@@ -583,6 +676,24 @@ class NodeEditor:
         is_particle = node is not None and node.node_type == "particle_emitter"
         self._is_particle = is_particle
 
+        if is_particle:
+            preset_rect = self._preset_rect()
+            if preset_rect is not None:
+                label = self.font.render("Preset", True, COLORS.text_dim)
+                screen.blit(label, (preset_rect.x - 58, preset_rect.y + 6))
+                dropdown = self._ensure_preset_dropdown(node)
+                if dropdown is not None:
+                    dropdown.draw(screen, COLORS.header, COLORS.border)
+                summary_rect = self._summary_rect()
+                if summary_rect is not None:
+                    summary = self.font_input.render(
+                        self._particle_summary(node), True, COLORS.text_muted
+                    )
+                    old_clip = screen.get_clip()
+                    screen.set_clip(summary_rect)
+                    screen.blit(summary, (summary_rect.x, summary_rect.y + 1))
+                    screen.set_clip(old_clip)
+
         for rect, action in self._buttons():
             if action == "open_editor":
                 pygame.draw.rect(
@@ -603,3 +714,6 @@ class NodeEditor:
                 pygame.draw.rect(screen, COLORS.accent, rect, border_radius=SHAPE.radius_sm)
                 txt = self.font.render("Properties...", True, COLORS.text)
             screen.blit(txt, txt.get_rect(center=rect.center))
+
+        if self._preset_dd is not None and self._preset_dd.open:
+            self._preset_dd.draw_options(screen)

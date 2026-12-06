@@ -10,7 +10,11 @@ from pygame import Rect
 
 from node_manager import NodeManager
 from nodes import Node, NodeRect
-from plugins.particle_editor.models import normalize_config
+from plugins.particle_editor.models import (
+    ParticleLibrary,
+    ParticleSystemEntry,
+    normalize_config,
+)
 from plugins.particle_editor.presets import get_preset_config
 from utils.font_manager import FontWeight, font_manager
 from widgets.ui.node_editor import NodeEditor
@@ -140,10 +144,17 @@ def _active_manager(node):
 def test_preset_apply_updates_preview_and_preserves_hidden(tmp_path):
     node = make_emitter()
     node.properties["_hidden"] = True
+    snow = ParticleSystemEntry(name="Snow", config=get_preset_config("Snow"))
+    (tmp_path / "particles").mkdir()
+    ParticleLibrary(systems=[snow]).save(tmp_path / "particles" / "custom.particles.json")
     viewer, ed = make_viewer(_active_manager(node), tmp_path)
 
     assert viewer._apply_library_preset(node, "Snow") is True
-    assert node.properties == {**get_preset_config("Snow"), "_hidden": True}
+    assert node.properties == {
+        **get_preset_config("Snow"),
+        "_hidden": True,
+        "_source": {"library": "custom", "id": snow.id, "name": "Snow"},
+    }
     assert (node.node_id, get_preset_config("Snow")) in [
         (nid, cfg) for nid, cfg in ed.tile_grid_widget.reset_calls
     ]
@@ -193,6 +204,9 @@ def test_reload_export_ok_and_missing(tmp_path):
     assert Editor.reload_particle_from_export(fake, node) is True
     assert node.properties == get_preset_config("Snow")
     assert grid.reset_calls and grid.reset_calls[0][0] == node.node_id
+    # The consumed scratch file is removed; the mapping survives for Save-back.
+    assert not export.is_file()
+    assert fake._particle_exports == {node.node_id: export}
 
     lonely = SimpleNamespace(
         _particle_exports={},
@@ -203,6 +217,114 @@ def test_reload_export_ok_and_missing(tmp_path):
     )
     assert Editor.reload_particle_from_export(lonely, make_emitter()) is False
     assert any("Save first" in m for m in lonely.notifications.messages)
+
+
+def test_cleanup_particle_export_removes_file_and_mapping(tmp_path):
+    from editor import Editor
+
+    exchange = tmp_path / "particles" / ".exchange"
+    exchange.mkdir(parents=True)
+    export = exchange / "emit-1.node.json"
+    export.write_text("{}", encoding="utf-8")
+    fake = Editor.__new__(Editor)
+    fake._particle_exports = {"emit-1": export}
+    fake.data_root = tmp_path
+
+    Editor.cleanup_particle_export(fake, "emit-1")
+    assert not export.is_file()
+    assert fake._particle_exports == {}
+    Editor.cleanup_particle_export(fake, "missing")  # never raises
+
+
+def test_cleanup_particle_export_rejects_path_traversal(tmp_path):
+    from editor import Editor
+
+    exchange = tmp_path / "particles" / ".exchange"
+    exchange.mkdir(parents=True)
+    outside = tmp_path / "particles" / "outside.node.json"
+    outside.write_text("{}", encoding="utf-8")
+    fake = Editor.__new__(Editor)
+    fake._particle_exports = {}
+    fake.data_root = tmp_path
+
+    Editor.cleanup_particle_export(fake, "../outside")
+
+    assert outside.is_file()
+
+
+def test_sweep_particle_exchange_spares_fresh_and_active(tmp_path):
+    import os
+    import time
+
+    from editor import Editor
+
+    exchange = tmp_path / "particles" / ".exchange"
+    exchange.mkdir(parents=True)
+    stale = time.time() - 2 * Editor._PARTICLE_EXCHANGE_MAX_AGE
+    old_orphan = exchange / "old.node.json"
+    active_old = exchange / "live.node.json"
+    fresh_orphan = exchange / "fresh.node.json"
+    unrelated = exchange / "notes.txt"
+    for path, mtime in (
+        (old_orphan, stale),
+        (active_old, stale),
+        (fresh_orphan, time.time()),
+        (unrelated, stale),
+    ):
+        path.write_text("{}", encoding="utf-8")
+        os.utime(path, (mtime, mtime))
+
+    fake = Editor.__new__(Editor)
+    fake.data_root = tmp_path
+    fake.node_manager = SimpleNamespace(nodes={"live": object()})
+    Editor.sweep_particle_exchange(fake)
+
+    assert not old_orphan.is_file()
+    assert active_old.is_file()
+    assert fresh_orphan.is_file()
+    assert unrelated.is_file()
+    assert exchange.is_dir()
+
+
+def test_remove_node_drops_scratch_export():
+    manager = _active_manager(make_emitter())
+    calls = []
+    manager.editor = SimpleNamespace(cleanup_particle_export=calls.append)
+
+    manager.remove_node("emit-1")
+
+    assert calls == ["emit-1"]
+
+
+def test_legacy_v1_sidecar_loads_with_v2_scaling(tmp_path, caplog):
+    manager = NodeManager(
+        SimpleNamespace(
+            data_root=tmp_path,
+            config={"nodes_path": "nodes"},
+            tilemap=SimpleNamespace(render_scale=4),
+        )
+    )
+    nodes_dir = tmp_path / "nodes"
+    nodes_dir.mkdir()
+    payload = {
+        "version": 1,
+        "groups": [],
+        "nodes": [
+            {
+                **make_emitter(node_id="emit-1").to_dict(),
+                "area": {"x": 10, "y": 20, "w": 8, "h": 6},
+            }
+        ],
+    }
+    (nodes_dir / "level.nodes.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    with caplog.at_level("WARNING"):
+        manager.load(tmp_path / "level.json")
+
+    loaded = manager.nodes["emit-1"]
+    assert (loaded.area.x, loaded.area.y) == (40, 80)
+    assert (loaded.area.w, loaded.area.h) == (8, 6)
+    assert any("legacy version" in rec.message for rec in caplog.records)
 
 
 def test_build_particle_editor_args():
@@ -219,6 +341,19 @@ def test_build_particle_editor_args():
         "--export-node",
         "/data/x.node.json",
     ]
+
+
+def test_build_particle_editor_args_opens_source_library(tmp_path):
+    from editor import build_particle_editor_args
+
+    folder = tmp_path / "particles"
+    folder.mkdir()
+    library = folder / "custom.particles.json"
+    library.write_text("{}", encoding="utf-8")
+    node = make_emitter()
+    node.properties["_source"] = {"library": "custom", "id": "abc", "name": node.name}
+    args = build_particle_editor_args(node, tmp_path, "/data/x.node.json")
+    assert args[:4] == ["--data-root", str(tmp_path), "--load", str(library)]
 
 
 def test_tile_grid_tracks_all_visible_emitters(tmp_path):

@@ -107,7 +107,16 @@ class Dropdown:
         pygame.draw.rect(screen, border, self.rect, 1, border_radius=SHAPE.radius_sm)
         font = FONTS.get_font(13)
         txt = font.render(self.selected, True, COLORS.text)
+        old_clip = screen.get_clip()
+        text_clip = Rect(
+            self.rect.x + 2,
+            self.rect.y,
+            max(0, self.rect.width - 14),
+            self.rect.height,
+        )
+        screen.set_clip(text_clip.clip(old_clip))
         screen.blit(txt, (self.rect.x + 4, self.rect.y + 3))
+        screen.set_clip(old_clip)
         pygame.draw.polygon(
             screen,
             COLORS.text_dim,

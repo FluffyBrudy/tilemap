@@ -14,7 +14,7 @@ from plugins.particle_editor.editor import ParticleEditor
 from plugins.particle_editor.models import builtin_library, builtin_library_path
 from plugins.particle_editor.presets import get_preset_config
 from plugins.particle_editor.sim import FIXED_DT, PreviewSim
-from widgets.particle_system import Particle, ParticlePreview
+from widgets.particle_system import RING_INNER_RATIO, Particle, ParticlePreview
 
 AREA = (0.0, 0.0, 240.0, 240.0)
 
@@ -146,7 +146,7 @@ class TestSeverityTiers:
 
 
 class TestWrapBranch:
-    def test_wrap_never_dies_and_stays_bounded(self):
+    def test_wrap_stays_bounded_and_field_pool_is_maintained(self):
         sim = PreviewSim(get_preset_config("Mist Bed"))
         sim.seed(11)
         filled = sim.fill(79)
@@ -155,7 +155,14 @@ class TestWrapBranch:
             sim.update(FIXED_DT)
         assert sim.count == filled
         ax, ay, aw, ah = AREA
-        margin = 40.0  # half max size + drift slack
+        cfg = sim.preview.config
+        visual = float(cfg.get("visual_scale", 1.0))
+        max_size = float(cfg.get("particle_size_max", 6))
+        max_half = max(
+            max_size * float(cfg.get("start_scale", 1.0)),
+            max_size * float(cfg.get("end_scale", 0.3)),
+        ) * visual / 2
+        margin = max_half + 8.0  # displayed half extent + drift slack
         for p in sim.preview.particles:
             assert ax - margin <= p.x <= ax + aw + margin
             assert ay - margin <= p.y <= ay + ah + margin
@@ -165,6 +172,25 @@ class TestWrapBranch:
         for _ in range(600):
             non_wrap.update(FIXED_DT)
         assert 0 < non_wrap.count < 70  # control: streams settle below cap
+
+    def test_wrap_removes_dead_particles(self):
+        preview = ParticlePreview(
+            {
+                "particle_shape": "circle",
+                "wrap": True,
+                "spawn_rate": 0,
+                "lifetime_min": 0.05,
+                "lifetime_max": 0.05,
+            }
+        )
+        import random
+
+        random.seed(4)
+        preview.burst(10, *AREA)
+        assert len(preview.particles) == 10
+        for _ in range(10):
+            preview.update(FIXED_DT, *AREA)
+        assert preview.particles == []
 
     def test_progress_clamps_past_death(self):
         p = Particle(
@@ -266,6 +292,60 @@ class TestFill:
         assert sim.count == 10
 
 
+class TestFieldMode:
+    def test_refill_requires_field_mode(self):
+        cfg = dict(get_preset_config("Mist Bed"))
+        cfg["mode"] = "continuous"
+        sim = PreviewSim(cfg)
+        assert sim.count == 0
+        assert sim.refill_if_field() == 0
+
+    def test_preview_refill_populates_field(self):
+        preview = ParticlePreview(get_preset_config("Mist Bed"))
+        assert preview.particles == []
+        assert preview.refill_field(0, 0, 240, 240) > 0
+        assert len(preview.particles) > 0
+        before = len(preview.particles)
+        preview.refill_field(0, 0, 240, 240)
+        assert len(preview.particles) == before
+
+    def test_preview_refill_ignores_non_field(self):
+        preview = ParticlePreview(get_preset_config("Campfire"))
+        assert preview.refill_field(0, 0, 240, 240) == 0
+        assert preview.particles == []
+
+    def test_preview_wrap_uses_visual_scale(self):
+        preview = ParticlePreview(
+            {
+                "wrap": True,
+                "visual_scale": 4.0,
+                "particle_size_min": 10,
+                "particle_size_max": 10,
+                "start_scale": 1.0,
+                "end_scale": 1.0,
+                "lifetime_min": 100.0,
+                "lifetime_max": 100.0,
+                "max_particles": 10,
+            }
+        )
+        assert preview.burst(1, 0, 0, 100, 100) == 1
+        p = preview.particles[0]
+        p.x, p.y = 115.0, 50.0
+        preview._wrap_particle(p, 0, 0, 100, 100)
+        assert p.x == 115.0
+
+    def test_field_pool_tops_up_after_deaths(self):
+        cfg = dict(get_preset_config("Mist Bed"))
+        cfg["lifetime_min"] = 0.2
+        cfg["lifetime_max"] = 0.3
+        sim = PreviewSim(cfg)
+        target = sim.count
+        assert target > 0
+        for _ in range(60):
+            sim.update(FIXED_DT)
+        assert sim.count == target
+
+
 class TestSoak:
     def test_mist_bed_60s_stable_and_spread(self):
         sim = PreviewSim(get_preset_config("Mist Bed"))
@@ -273,7 +353,7 @@ class TestSoak:
         filled = sim.fill(79)
         for _ in range(3600):
             sim.update(FIXED_DT)
-        assert sim.count == filled  # zero deaths: pool stable
+        assert sim.count == filled  # field top-up keeps the pool stable
         ax, ay, aw, ah = AREA
         quadrants = [0, 0, 0, 0]
         for p in sim.preview.particles:
@@ -437,6 +517,23 @@ class TestEngineShapes:
         assert tex.get_size() == (24, 24)
         assert tex.get_at((12, 12)).a > 0
 
+    def test_fog_texture_is_radial_not_square(self):
+        from widgets.particle_system import get_particle_texture
+
+        tex = get_particle_texture("fog")
+        # (4, 12) and (4, 4) share a Chebyshev radius; a square texture would
+        # give them the same alpha. Radial fog must be fainter on the diagonal.
+        edge = tex.get_at((4, 12)).a
+        diagonal = tex.get_at((4, 4)).a
+        assert tex.get_at((12, 12)).a > edge > diagonal
+
+    def test_smoke_texture_fades_to_zero_at_edge(self):
+        from widgets.particle_system import get_particle_texture
+
+        tex = get_particle_texture("smoke")
+        assert tex.get_at((2, 12)).a <= 4
+        assert tex.get_at((12, 12)).a > 60
+
     def test_peak_alpha_reaches_preview(self):
         preview = ParticlePreview(
             {
@@ -447,3 +544,15 @@ class TestEngineShapes:
         )
         preview._spawn_particle(0, 0, 64, 64)
         assert preview.particles[0].peak_alpha == 120
+
+    def test_ring_emission_spawns_in_annulus(self):
+        cfg = _campfire_config()
+        cfg["emission_shape"] = "ring"
+        preview = ParticlePreview(cfg)
+        preview.burst(200, 0, 0, 200, 200)
+        radius = 100.0
+        inner = radius * RING_INNER_RATIO
+        assert preview.particles
+        for p in preview.particles:
+            dist = math.hypot(p.x - 100.0, p.y - 100.0)
+            assert inner - 1.0 <= dist <= radius + 1.0
