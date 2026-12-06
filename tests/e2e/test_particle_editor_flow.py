@@ -9,6 +9,10 @@ import json
 import pygame
 import pytest
 
+from plugins.particle_editor.models import ParticleLibrary, ParticleSystemEntry
+from plugins.particle_editor.presets import get_preset_config
+from widgets.ui.theme import COLORS
+
 pytestmark = pytest.mark.e2e
 
 
@@ -34,6 +38,33 @@ def test_full_authoring_pass(driver, tmp_path):
     assert not driver.dirty
 
 
+def test_rename_saves_on_the_same_click(driver):
+    driver.rename("NewFire").click_save()
+    assert not driver.dirty
+    assert driver.loaded_name == "NewFire"
+    assert driver.editor.library_path.name == "custom.particles.json"
+    assert driver.thumb_names == ["NewFire"]
+    payload = json.loads(
+        (driver.editor.data_root / "particles" / "custom.particles.json").read_text()
+    )
+    assert [s["name"] for s in payload["particle_systems"]] == ["NewFire"]
+
+
+def test_rename_entry_in_place(driver, tmp_path):
+    ParticleLibrary(
+        systems=[ParticleSystemEntry(name="Mine", config=get_preset_config("Blank"))]
+    ).save(tmp_path / "particles" / "mine.particles.json")
+    driver.editor._refresh_libraries()
+    driver.open_library("mine")
+    assert driver.loaded_name == "Mine"
+
+    driver.rename("Renamed").click_save()
+    assert not driver.dirty
+    assert driver.loaded_name == "Renamed"
+    payload = json.loads((tmp_path / "particles" / "mine.particles.json").read_text())
+    assert [s["name"] for s in payload["particle_systems"]] == ["Renamed"]
+
+
 def test_preset_switch_lock_matrix(driver):
     driver.set("gravity_x", 50)
     assert driver.dirty
@@ -55,6 +86,24 @@ def test_preset_switch_lock_matrix(driver):
     driver.editor._load_named_blocking_dirty("Snow")
     assert driver.loaded_name == "Snow"
     assert not driver.dirty
+
+
+def test_library_dropdown_renders_and_switches(driver, tmp_path):
+    ParticleLibrary(
+        systems=[ParticleSystemEntry(name="Solo", config=get_preset_config("Blank"))]
+    ).save(tmp_path / "particles" / "mine.particles.json")
+    driver.editor._refresh_libraries()
+
+    driver.open_library_dropdown().draw()
+    dd = driver.editor.lib_choice._dd
+    assert dd.open
+    option = driver.library_option_rect(dd.selected)
+    assert driver.pixel_at((option.right - 6, option.centery)) == COLORS.selected
+
+    driver.click_library_option("mine")
+    assert not dd.open
+    assert driver.loaded_name == "Solo"
+    assert driver.editor.library_path.name == "mine.particles.json"
 
 
 def test_wheel_focus_gate(driver):
@@ -94,7 +143,7 @@ def test_toolbar_overflow_journey(driver):
     for i in range(len(rects)):
         for j in range(i + 1, len(rects)):
             assert not rects[i].colliderect(rects[j])
-    assert driver.editor.lib_choice._dd.rect.right <= driver.editor.name_field.rect.x
+    assert driver.editor.lib_choice._dd.rect.right <= driver.editor.name_field.rect.x - 42
 
     driver.resize(640, 600)  # below the 800px production minimum: collapse contract
     hidden = {e.label for e in driver.editor._toolbar.hidden if e.kind == "widget"}
@@ -161,6 +210,61 @@ def test_mode_gating_and_contract(driver):
     assert driver.working["mode"] == "continuous"
 
 
+def test_leaving_field_restores_emission(driver):
+    keys = ("spawn_rate", "wrap", "emission_shape", "alpha_fade")
+    before = {k: driver.working[k] for k in keys}
+
+    driver.set("mode", "field")
+    assert driver.working["spawn_rate"] == 0
+    assert driver.working["wrap"] is True
+    assert driver.working["emission_shape"] == "rect"
+    assert driver.working["alpha_fade"] == "none"
+    assert driver.editor.controls["spawn_rate"].value == 0  # slider can show the contract
+
+    driver.set("mode", "continuous")
+    assert {k: driver.working[k] for k in before} == before
+    driver.update(90)
+    assert driver.count > 0
+
+
+def test_field_to_burst_does_not_refill_field(driver):
+    driver.set("mode", "field")
+    assert driver.editor.sim.is_field_contract()
+
+    driver.set("mode", "burst")
+    assert not driver.editor.sim.is_field_mode()
+    assert not driver.editor.sim.is_field_contract()
+    driver.update(30)
+    assert driver.count > 0
+
+
+def test_undo_after_field_relayouts_sidebar(driver):
+    shape_y = driver.editor.controls["emission_shape"].rect.y
+
+    driver.set("mode", "field")
+    assert driver.editor.controls["emission_shape"].rect.y != shape_y
+
+    driver.undo()
+    assert driver.working["mode"] == "continuous"
+    assert driver.editor.controls["emission_shape"].rect.y == shape_y
+
+
+def test_burst_appearance_edit_keeps_pool(driver):
+    driver.load("Explosion")
+    driver.update(30)
+    assert driver.count > 0
+
+    driver.set("particle_size_max", 8)
+    assert driver.count > 0
+
+
+def test_wrap_preset_does_not_freeze(driver):
+    driver.load("Fire Flare")
+    driver.update(1200)  # 20 s
+    assert driver.count > 0
+    assert any(p.life > 0 for p in driver.editor.sim.preview.particles)
+
+
 def test_viewer_dispatch_journey(viewer_driver):
     vd = viewer_driver.draw()
     vd.click_button("toggle_visibility")
@@ -174,7 +278,7 @@ def test_viewer_dispatch_journey(viewer_driver):
 
     vd.node.properties["spawn_rate"] = 31
     vd.refresh().draw()
-    assert vd.preset_selected() is None
+    assert vd.preset_selected() == "Custom"
 
 
 def test_undo_redo_journey(driver):
@@ -219,7 +323,7 @@ def test_field_fill_and_link_journey(driver):
 def test_strip_renders_every_preset(driver):
     from plugins.particle_editor.presets import PRESETS, get_preset_config
 
-    assert len(PRESETS) == 19
+    assert len(PRESETS) == 22
     for preset in PRESETS:
         name = str(preset["name"])
         driver.load(name)

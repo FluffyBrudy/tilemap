@@ -1,5 +1,6 @@
 import copy
 import json
+import logging
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -28,9 +29,7 @@ def _save_dict(node: Node) -> dict[str, Any]:
     d = node.to_dict()
     props = d.get("properties")
     if isinstance(props, dict) and any(k in TRANSIENT_PROPERTY_KEYS for k in props):
-        d["properties"] = {
-            k: v for k, v in props.items() if k not in TRANSIENT_PROPERTY_KEYS
-        }
+        d["properties"] = {k: v for k, v in props.items() if k not in TRANSIENT_PROPERTY_KEYS}
     return d
 
 
@@ -95,25 +94,25 @@ class NodeManager:
             if not isinstance(raw, dict):
                 return
             version = raw.get("version", 1)
+            if not isinstance(version, int) or version < SIDECAR_VERSION:
+                logging.warning(
+                    "Node sidecar %s has legacy version %r; loading with v%d semantics",
+                    sidecar,
+                    version,
+                    SIDECAR_VERSION,
+                )
             self.groups = list(raw.get("groups", []))
             rs = self.editor.tilemap.render_scale
             for item in raw.get("nodes", []):
                 if isinstance(item, dict):
                     node = Node.from_dict(item)
-                    if version >= 2:
-                        node.area.x = int(node.area.x * rs)
-                        node.area.y = int(node.area.y * rs)
+                    node.area.x = int(node.area.x * rs)
+                    node.area.y = int(node.area.y * rs)
                     self.nodes[node.node_id] = node
         except (json.JSONDecodeError, KeyError, ValueError, TypeError):
-            import logging
-
             logging.warning(f"Failed to load nodes from {sidecar}")
 
     def save(self, map_path: Path) -> None:
-        # Trust the loaded sidecar only while it IS the canonical one for the
-        # requested map.  A diverged pointer (e.g. left over from a sandbox
-        # session) must never swallow writes aimed elsewhere: after an export
-        # the canonical location wins so the sandbox copy stays frozen.
         fallback = self._sidecar_path_for(map_path)
         active = self._active_sidecar
         sidecar = fallback if (active is None or active != fallback) else active
@@ -150,6 +149,10 @@ class NodeManager:
         self.nodes.pop(node_id, None)
         if self.active_node_id == node_id:
             self.active_node_id = None
+        editor = getattr(self, "editor", None)
+        cleanup = getattr(editor, "cleanup_particle_export", None)
+        if callable(cleanup):
+            cleanup(node_id)
 
     def get_node(self, node_id: str) -> Node | None:
         return self.nodes.get(node_id)
@@ -239,9 +242,7 @@ class NodeManager:
             self.active_group_name = new_name
         return True
 
-    def reorder_node(
-        self, node_id: str, target_node_id: str, before: bool = True
-    ) -> None:
+    def reorder_node(self, node_id: str, target_node_id: str, before: bool = True) -> None:
         if node_id not in self.nodes or target_node_id not in self.nodes:
             return
         if node_id == target_node_id:

@@ -63,15 +63,24 @@ class PreviewSim:
         self._burst_total: int = 0
         self._burst_tick: float = 0.0
         self._timing = _timing_of(self.preview.config)
+        self._field_target: int = 0
+        self._refresh_field_target()
         self.refill_if_field()
 
     @property
     def config(self) -> dict:
         return self.preview.config
 
+    def mode(self) -> str:
+        return str(self.preview.config.get("mode", "continuous"))
+
+    def is_field_mode(self) -> bool:
+        return self.mode() == "field"
+
     def live_set(self, config: dict) -> None:
         self.preview.config = dict(config)
         self._timing = _timing_of(self.preview.config)
+        self._refresh_field_target()
 
     def clear_particles(self) -> None:
         self.preview.clear()
@@ -86,6 +95,7 @@ class PreviewSim:
         self._burst_total = 0
         self._burst_tick = 0.0
         self._timing = _timing_of(self.preview.config)
+        self._refresh_field_target()
         self.refill_if_field()
 
     def restart(self) -> None:
@@ -99,6 +109,8 @@ class PreviewSim:
         self.refill_if_field()
 
     def is_field_contract(self) -> bool:
+        if not self.is_field_mode():
+            return False
         try:
             spawn = int(self.preview.config.get("spawn_rate", 0))
         except (TypeError, ValueError):
@@ -116,15 +128,27 @@ class PreviewSim:
         )
         return max(0, raw)
 
-    def refill_if_field(self) -> int:
-        """Fill field if needed. Returns filled count."""
-        if not self.is_field_contract():
-            return 0
+    def _refresh_field_target(self) -> None:
+        if not self.is_field_mode():
+            self._field_target = 0
+            return
         try:
-            count = self.field_fill_count()
+            self._field_target = self.field_fill_count()
         except (ValueError, TypeError):
+            self._field_target = 0
+
+    def refill_if_field(self) -> int:
+        """Top the field pool up to its coverage target.
+
+        Field behaviour is driven by ``mode``, not by the wrap + zero-spawn
+        values, so leaving field mode can never re-fill the canvas.
+        """
+        if not self.is_field_mode() or self._field_target <= 0:
             return 0
-        return self._burst_fill(count)
+        missing = self._field_target - self.count
+        if missing <= 0:
+            return 0
+        return self._burst_fill(missing)
 
     @property
     def count(self) -> int:
@@ -224,10 +248,12 @@ class PreviewSim:
     def _advance(self, dt: float) -> None:
         self.clock += dt
         self._pump_clock()
-        spawn_open = self.phase == "active"
+        spawn_open = self.phase == "active" and not self.is_field_mode()
         self._pump_burst_pops(dt)
         ax, ay, aw, ah = self.area
         self.preview.update(dt, ax, ay, aw, ah, spawn_enabled=spawn_open)
+        if self.is_field_mode():
+            self.refill_if_field()
         self.elapsed += dt
 
     def _pump_clock(self) -> None:

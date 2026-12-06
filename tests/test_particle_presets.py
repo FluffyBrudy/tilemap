@@ -17,23 +17,23 @@ def test_shipped_essentials_library_loads_clean():
     assert builtin_library_path().is_file()
     library, warnings = builtin_library()
     assert warnings == []
-    assert len(library.systems) == len(PRESETS) == 19
+    assert len(library.systems) == len(PRESETS) == 22
     assert library.names()[0] == BLANK_NAME
     assert library.names() == [str(p["name"]) for p in PRESETS]
     for system, preset in zip(library.systems, PRESETS, strict=True):
         assert system.config == preset["config"]
     assert library.names()[-4:] == [
-        "Aurora Veil",
-        "Ember Storm",
-        "Abyssal Nebula",
         "Volcano's Heart",
+        "Ion Storm",
+        "Rune Ring",
+        "Nebula Bloom",
     ]
 
 
 def test_presets_within_slider_ranges():
     from widgets.particle_system import FLOAT_FIELDS
 
-    assert len(PRESETS) == 19
+    assert len(PRESETS) == 22
     for preset in PRESETS:
         config = preset["config"]
         assert isinstance(config, dict)

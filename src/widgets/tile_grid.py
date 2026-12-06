@@ -3627,7 +3627,9 @@ class TileGrid:
             preview = self._particle_previews.get(node_id)
             if preview is None:
                 preview = self._particle_previews[node_id] = ParticlePreview(dict(node.properties))
-            preview.update(dt, node.area.x, node.area.y, node.area.w * rs, node.area.h * rs)
+            area = (node.area.x, node.area.y, node.area.w * rs, node.area.h * rs)
+            preview.update(dt, *area)
+            preview.refill_field(*area)
 
     def _draw_particle_previews(self, screen):
         if not self.editor.node_editing_mode:
